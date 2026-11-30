@@ -1,7 +1,38 @@
-const app = express();
-const PORT = process.env.PORT || 4001;
+import 'dotenv/config';
+import express from 'express';
+import pool from '../db.config';
 
+const app = express();
+const PORT = process.env.PORT || 4002;
 app.use(express.json());
+
+// Validate type userId is a UUID
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (v) => typeof v === 'string' && UUID_RE.test(v);
+
+/**
+ * all routes are protected x-user-id header so a middleware is used here
+ */
+app.use((req, res, next) => {
+  const userId = req.get('x-user-id');
+  if (!isUuid(userId)) {
+    return res.status(401).json({ error: 'Missing user identity' });
+  }
+  req.userId = userId;
+  next();
+});
+
+/**
+ * Helper function to getRoll for projected routes
+ */
+async function getRole(roomId, userId) {
+  const { rows } = await pool.query(
+    'SELECT role FROM room_users WHERE room_id = $1 AND user_id = $2',
+    [roomId, userId],
+  );
+  return rows[0]?.role ?? null;
+}
 
 /**
  * Insert a new room from this user into the database
@@ -28,6 +59,9 @@ app.get('/rooms', async (req, res) => {
   }
 });
 
+/**
+ * Create a room for this user into the database
+ */
 app.post('/rooms', async (req, res) => {
   try {
     // const { userId, title, description } = req.body;
@@ -63,8 +97,49 @@ app.post('/rooms', async (req, res) => {
   }
 });
 
-app.get('/rooms/:id', (req, res) => {});
+/**
+ * Get a specific room for a user based on room Id
+ * GET /room/:id
+ */
+app.get('/rooms/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!isUuid(id)) {
+      res.status(400).json({
+        message: 'Invalid room id was provided',
+      });
+    }
 
+    const role = await getRole(id, req.userId);
+    if (!role) {
+      res
+        .status(403)
+        .json({ message: 'Not a member in this room. Access denied. ' });
+    }
+
+    const { rows } = await pool.query(
+      'SELECT room_id, user_id AS owner_id, title, description, created_at FROM rooms WHERE room_id = $1',
+      [id],
+    );
+    if (!rows[0]) {
+      res.status(404).json({
+        message: 'Room not found.',
+      });
+    }
+    res.status(200).json({ data: { ...rows[0], role: role } });
+  } catch (err) {
+    console.error(`Issue fetching room for user ${id}: `, err);
+    res.status(500).json({
+      messsage: 'Error: A issue occurred while trying to fetch room by id.',
+      error: err,
+    });
+  }
+});
+
+/**
+ * Add
+ * POST /rooms/:id/members    body: { userId }
+ */
 app.post('/rooms/:id/members', (req, res) => {});
 
 app.delete('/rooms/:id/members/:userId', (req, res) => {});
@@ -106,3 +181,8 @@ app.get('/rooms/:id/messages', async (req, res) => {
 app.get('/internal/users/:id', (req, res) => {});
 
 app.post('/internal/users/verify', (req, res) => {});
+
+// other
+app.listen(PORT, () => {
+  console.log(`room-service listening on ${PORT}.`);
+});

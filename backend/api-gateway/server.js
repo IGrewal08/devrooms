@@ -1,19 +1,19 @@
 import 'dotenv/config';
 import express from 'express';
-import http from 'http';
-import { Server } from 'socket.io';
 import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import pool from '../db.config';
+import jwt from 'jsonwebtoken';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const httpServer = http.createServer(app);
-const io = new Server(httpServer);
 const PORT = process.env.PORT || 4000;
+
+app.use(express.static(path.join(__dirname, 'public')));
+app.use(cors({ origin: 'http://localhost:5173' }));
+app.use(express.json({ limit: '10kb' }));
 
 const SERVICES = {
   users: process.env.user || 'http://localhost:4001',
@@ -21,9 +21,8 @@ const SERVICES = {
   ai: process.env.ai || 'http://localhost:4003',
 };
 
-app.use(express.static(path.join(__dirname, 'public')));
-app.use(cors({ origin: 'http://localhost:5173' }));
-app.use(express.json({ limit: '10kb' }));
+// paths that do not require JWT authentication
+const PUBLIC_PATHS = new Set(['/api/auth/register', '/api/auth/login']);
 
 // ---------- WebSockets ----------
 // TODO: authenticate users once with socket connection
@@ -77,37 +76,138 @@ io.on('connection', (socket) => {
   });
 });
 
+// ---------- Health ----------
+app.get('/api/health', async (req, res) => {
+  const results = {};
+
+  for (const [name, url] of Object.entries(SERVICES)) {
+    try {
+      const response = await fetch(`${url}/health`);
+      results[name] = response.ok ? 'up' : 'down';
+    } catch {
+      results[name] = 'down';
+    }
+  }
+  const allUp = Object.values(results).every((s) => s === 'up');
+  res.status(allUp ? 200 : 503).json({ gateway: 'up', services: results });
+});
+
+// ---------- JWT ----------
+app.use('/api', (req, res, next) => {
+  const path = req.originalUrl.split('?')[0];
+  if (PUBLIC_PATHS.has(path)) return next();
+
+  const header = req.get('authorization') ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  if (!token) return res.status(401).json({ error: 'Missing token' });
+
+  try {
+    const payload = jwt.verify(token, process.env.JWT_SECRET, {
+      algorithms: ['HS256'],
+    });
+    req.userId = payload.sub;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired token' });
+  }
+});
+
 // ---------- Helper: forward a request to a service ----------
 async function forward(res, serviceName, path, options = {}) {
-  try {
-    const response = await fetch(`${SERVICES[serviceName]}${path}`, {
-      method: options.method || 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: options.body ? JSON.stringify(options.body) : undefined,
-    });
+  // set pre-defined and defaults
+  const { method = 'GET', body, userId } = options;
+  const headers = { 'Content-Type': 'application/json' };
+  if (userId) headers['x-user-id'] = userId; // attach userId to header
 
-    const data = await response.json();
-    res.status(response.status).json(data);
+  let upstream;
+  try {
+    upstream = await fetch(`${SERVICES[serviceName]}${path}`, {
+      method,
+      headers,
+      body:
+        body !== undefined && method !== 'GET' && method !== 'DELETE'
+          ? JSON.stringify(body)
+          : undefined,
+    });
   } catch {
     res.status(502).json({
       error: `The API Gateway could not reach the ${serviceName} service.`,
     });
   }
+
+  // for no body on delete simply return status code
+  if (upstream.status === 204) return res.status(204);
+
+  try {
+    const data = await upstream.json();
+    res.status(upstream.status).json(data);
+  } catch {
+    res.status(upstream.status).json({
+      error: `Upstream ${serviceName} returned invalid or non-JSON response.`,
+    });
+  }
 }
 
 // ---------- User ----------
-
-// ---------- Room ----------
-app.get('/api/rooms', (req, res) => {
-  forward(res, 'rooms', '/rooms', { method: 'POST', body: req.body });
+app.get('/api/auth/me', (req, res) => {
+  forward();
 });
 
-app.post('/api/rooms', (req, res) => {});
+app.post('/api/auth/login');
 
+app.post('/api/auth/register');
+
+// ---------- Room ----------
+
+app.get('/api/rooms');
+
+app.get('/api/rooms/:id');
+
+app.post('/api/rooms');
+
+app.patch('/api/rooms/:id');
+
+app.delete('/api/rooms/:id');
+
+// --- Members ---
+app.get('/api/rooms/:id/members');
+
+app.post('/api/rooms/:id/members');
+
+app.delete('/api/rooms/:id/members/:memberId');
+
+app.delete('/api/rooms/:id/members/me');
+
+// --- Messages ---
+app.get('/api/rooms/:id/messages');
+
+app.post('/api/rooms/:id/messages');
+
+app.patch('/api/rooms/:id/messages/:messageId');
+
+app.delete('/api/rooms/:id/messages/:messageId');
+
+// --- Invites ---
+app.post('/api/rooms/:id/invites');
+
+app.post('/api/invites/join');
+
+// GET /rooms   body: { userId }
+app.get('/api/rooms', (req, res) => {
+  forward(res, 'rooms', `/rooms`, {
+    method: 'GET',
+    body: req.body,
+  });
+});
+
+// GET /rooms/:id   body: { userId }
 app.get('/api/rooms/:id', (req, res) => {
   forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.id)}`);
+});
+
+// POST /rooms    body: { userId }
+app.post('/api/rooms', (req, res) => {
+  forward(res, 'rooms', '/rooms', { method: 'POST', body: req.body });
 });
 
 app.post('/api/rooms/:id/members', (req, res) => {
@@ -126,7 +226,7 @@ app.post('/api/rooms/:id/invites', (req, res) => {
   forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.id)}/invites`);
 });
 
-app.post('/api/invites/:code/join', (req, res) => {
+app.post('/api/invites/join', (req, res) => {
   forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.code)}/join`);
 });
 
@@ -135,13 +235,13 @@ app.get('/api/rooms/:id/messages', (req, res) => {
 });
 
 // ---------- AI ----------
-app.get('/api/rooms/:id/summaries', (req, res) => {});
+app.get('/api/rooms/:id/summary', (req, res) => {});
 
-app.post('/api/rooms/:id/summaries', (req, res) => {});
+app.post('/api/rooms/:id/summary', (req, res) => {});
 
-app.get('/api/rooms/:id/diagrams', (req, res) => {});
+app.get('/api/rooms/:id/diagram', (req, res) => {});
 
-app.post('/api/rooms/:id/diagrams', (req, res) => {});
+app.post('/api/rooms/:id/diagram', (req, res) => {});
 
 // ---------- Other ----------
 app.use((err, req, res, next) => {
