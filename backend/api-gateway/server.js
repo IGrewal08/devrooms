@@ -177,14 +177,6 @@ app.get('/api/rooms/:id/members', (req, res) => {
   });
 });
 
-app.post('/api/rooms/:id/members', (req, res) => {
-  forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.id)}/members`, {
-    method: 'POST',
-    body: req.body,
-    userId: req.userId,
-  });
-});
-
 app.delete('/api/rooms/:id/members/:memberId', async (req, res) => {
   const { id, memberId } = req.params;
   try {
