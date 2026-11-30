@@ -1,7 +1,7 @@
 {
-  "name": "backend",
+  "name": "devrooms",
   "version": "1.0.0",
-  "description": "Backend for devrooms application",
+  "description": "devrooms application",
   "type": "module",
   "scripts": {
     "install-all": "npm install && npm install --prefix api-gateway && npm install --prefix user-service && npm install --prefix room-service && npm install --prefix ai-service",
