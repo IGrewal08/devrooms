@@ -58,7 +58,7 @@ async function requireMember(req, res, next) {
     }
     const role = await getRole(req.params.id, req.userId);
     if (!role) {
-      return sendError(res, 403, 'Not a member of this room');
+      return res.status(403).json({ error: 'Not a member of this room' });
     }
     req.role = role;
     next();
@@ -255,12 +255,6 @@ app.get(
 );
 
 /**
- * TODO (Check Invite path for entering into room )
- * POST /rooms/:id/members    body: { userId }
- */
-app.post('/rooms/:id/members', (req, res) => {});
-
-/**
  * DELETE /rooms/:id/members/me     (to leave a room)
  * requires room membership to leave a room
  */
@@ -333,39 +327,155 @@ app.delete(
   },
 );
 
-app.delete('/rooms/:id/members/:userId', (req, res) => {});
+/**
+ * GET /rooms/:id/messages?limit=50&before=<messageId>
+ * fetch 50 messages at a time for the user to avoid overload of data
+ */
+app.get(
+  '/rooms/:id/messages',
+  requireUser,
+  requireMember,
+  async (req, res, next) => {
+    const limit = Math.min(parseInt(req.query.limit, 10) || 50, 100);
+    const before = isUuid(req.query.before) ? req.query.before : null;
+    try {
+      const rows = await fetchMessages(req.params.id, before, limit);
+      res.json(rows);
+    } catch (err) {
+      console.error(`Issue fetching messages for room ${req.params.id}`, err);
+      next(err);
+    }
+  },
+);
+
+/**
+ * POST /rooms/:id/messages      body: { body }
+ * allow user to post a message to a room (must be a member)
+ */
+app.post(
+  '/rooms/:id/messages',
+  requireUser,
+  requireMember,
+  async (req, res, next) => {
+    const text = req.body?.body;
+    if (typeof text !== 'string' || text.trim() === '' || text.length > 2000) {
+      return res
+        .status(400)
+        .json({ error: 'Message must be 1 to 2000 character' });
+    }
+    try {
+      const result = await pool.query(
+        `INSERT INTO messages (room_id, poster_id, body)
+       VALUES ($1, $2, $3)
+       RETURNING message_id, room_id, poster_id, body, created_at`,
+        [req.params.id, req.userId, text.trim()],
+      );
+      res.status(201).json(result.rows[0]);
+    } catch (err) {
+      console.error(
+        `Issue posting message into room ${req.params.id} for user ${req.userId}`,
+        err,
+      );
+      next(err);
+    }
+  },
+);
+
+/**
+ * PATCH /rooms/:id/messages/:messageId      body: { body }
+ * edit or update a existing message only the original poster can update their message
+ */
+pp.patch(
+  '/rooms/:id/messages/:messageId',
+  requireUser,
+  requireMember,
+  async (req, res, next) => {
+    const { messageId } = req.params;
+    const text = req.body?.body;
+    if (!isUuid(messageId)) {
+      return res.status(400).json({ error: 'Invalid message id' });
+    }
+    if (typeof text !== 'string' || text.trim() === '' || text.length > 2000) {
+      return res
+        .status(400)
+        .json({ error: 'Message must be 1 to 2000 characters' });
+    }
+    try {
+      const existing = await pool.query(
+        'SELECT poster_id FROM messages WHERE message_id = $1 AND room_id = $2',
+        [messageId, req.params.id],
+      );
+      if (!existing.rows[0]) {
+        return res.status(404).json({ error: 'Message not found' });
+      }
+      if (existing.rows[0].poster_id !== req.userId) {
+        return res.status(403).json({ error: 'Only the author can edit' });
+      }
+
+      const result = await pool.query(
+        `UPDATE messages SET body = $1
+       WHERE message_id = $2
+       RETURNING message_id, room_id, poster_id, body, created_at`,
+        [text.trim(), messageId],
+      );
+      res.json(result.rows[0]);
+    } catch (err) {
+      console.error(
+        `Issue updating message ${messageId} for user ${req.userId} in room ${req.params.id}`,
+        err,
+      );
+      next(err);
+    }
+  },
+);
+
+/**
+ * DELETE /rooms/:id/messages/:messageId      (author only)
+ * allows original message posters to delete their messages
+ */
+app.delete(
+  '/rooms/:id/messages/:messageId',
+  requireUser,
+  requireMember,
+  async (req, res, next) => {
+    const { messageId } = req.params;
+    if (!isUuid(messageId)) {
+      return res.status(400).json({ error: 'Invalid message id' });
+    }
+    try {
+      const existing = await pool.query(
+        'SELECT poster_id FROM messages WHERE message_id = $1 AND room_id = $2',
+        [messageId, req.params.id],
+      );
+      if (!existing.rows[0]) {
+        return res.status(404).json({ error: 'Message not found' });
+      }
+      if (existing.rows[0].poster_id !== req.userId) {
+        return res
+          .status(403)
+          .json({ error: 'Only the author can delete their message' });
+      }
+
+      await pool.query('DELETE FROM messages WHERE message_id = $1', [
+        messageId,
+      ]);
+      res.status(204).end();
+    } catch (err) {
+      console.error(
+        `Issue deleting message ${messageId} for user ${req.userId} in room ${req.params.id}`,
+        err,
+      );
+      next(err);
+    }
+  },
+);
 
 app.post('/rooms/:id/invites', (req, res) => {});
 
 app.post('/invites/:code/join', (req, res) => {});
 
-/**
- * Fetch messages to the corresponding room id
- */
-app.get('/rooms/:id/messages', async (req, res) => {
-  const roomId = req.params.id;
-  try {
-    const messages = await pool.query(
-      `SELECT messages.*, users.username FROM messages JOIN users ON messages.poster_id = users.user_id WHERE messages.room_id = $1`,
-      [roomId],
-    );
-    if (!messages.rows) {
-      return res
-        .status(422)
-        .json({ message: 'Error: A internal DB error occurred.' });
-    }
-    res.status(200).json({
-      data: messages.rows,
-      message: 'Messages were fetched successfully.',
-    });
-  } catch (err) {
-    console.error('Issue fetching your messages for this room: ', roomId);
-    res.status(500).json({
-      message:
-        'Error: A issue occurred while trying to fetch this rooms messages.',
-      error: err,
-    });
-  }
+app.use((err, req, res, next) => {
+  return res.status(500).json({ error: 'Internal server error' });
 });
 
 // other
