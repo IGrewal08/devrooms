@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import pool from '../db.config';
+import crypto from 'crypto';
 
 const app = express();
 const PORT = process.env.PORT || 4002;
@@ -9,7 +10,31 @@ app.use(express.json());
 // Validate type userId is a UUID
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const isUuid = (v) => typeof v === 'string' && UUID_RE.test(v);
+
+function isUuid(value) {
+  return typeof value === 'string' && UUID_RE.test(value);
+}
+
+// Returns either "Owner", "Member", or null
+async function getRole(roomId, userId) {
+  const result = await pool.query(
+    'SELECT role FROM room_users WHERE room_id = $1 AND user_id = $2',
+    [roomId, userId],
+  );
+  return result.rows[0] ? result.rows[0].role : null;
+}
+
+// For shared route between public and internal routes
+async function fetchMessages(roomId, before, limit) {
+  const result = await pool.query(
+    `SELECT message_id, room_id, poster_id, body, created_at 
+    FROM messages WHERE room_id = $1 AND ($2::uuid IS NULL OR created_at < 
+    (SELECT created_at FROM messages WHERE message_id = $2::uuid))
+    ORDER BY created_at DESC LIMIT $3`,
+    [roomId, before || null, limit],
+  );
+  return result.rows; // always return newest first
+}
 
 /**
  * all routes are protected x-user-id header so a middleware is used here
@@ -24,38 +49,61 @@ app.use((req, res, next) => {
 });
 
 /**
- * Helper function to getRoll for projected routes
+ * Middleware to check for routes that require role as membership within the room
  */
-async function getRole(roomId, userId) {
-  const { rows } = await pool.query(
-    'SELECT role FROM room_users WHERE room_id = $1 AND user_id = $2',
-    [roomId, userId],
-  );
-  return rows[0]?.role ?? null;
+async function requireMember(req, res, next) {
+  try {
+    if (!isUuid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid room id' });
+    }
+    const role = await getRole(req.params.id, req.userId);
+    if (!role) {
+      return sendError(res, 403, 'Not a member of this room');
+    }
+    req.role = role;
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
 /**
+ * Middleware to check for routes that require role as owner
+ */
+function requireOwner(req, res, next) {
+  if (req.role != 'OWNER') {
+    return res
+      .status(403)
+      .json({ message: 'Only the owner is authorized to do this.' });
+  }
+  next();
+}
+
+/**
+ * health check
+ */
+app.get('/health', (req, res) => {
+  res.json({ status: 'ok ', service: 'room-service', items: items.length });
+});
+
+/**
+ * GET /rooms
  * Insert a new room from this user into the database
  */
 app.get('/rooms', async (req, res) => {
   try {
-    // TEMPORARY
-    const rooms = await pool.query(`SELECT * FROM rooms;`);
-    if (!rooms.rows || rooms.rows.length === 0) {
-      return res
-        .status(422)
-        .json({ message: 'Error: No rooms were found for this user.' });
-    }
-    res.status(200).json({
-      data: rooms.rows || [],
-      message: 'Rooms fetched successfully.',
-    });
+    const results = await pool.query(
+      `SELECT r.room_id, r.title, r.description, r.user_id AS owner_id, r.created_at, ru.role
+       FROM rooms r
+       JOIN room_users ru ON ru.room_id = r.room_id
+       WHERE ru.user_id = $1
+       ORDER BY r.created_at DESC`,
+      [req.userId],
+    );
+    res.json(results.rows);
   } catch (err) {
     console.error('Issue fetching room for this user: ', err);
-    res.status(500).json({
-      message: 'Error: a issue occurred while trying to query your rooms.',
-      error: err,
-    });
+    next(err);
   }
 });
 
