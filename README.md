@@ -1,5 +1,7 @@
 # devrooms
 
+- This project is WIP, implementations and setup is due to change.
+
 ## DB setup
 
     (For Mac and Linux we recommend downloading and running the official PostgreSQL app. Provided Link: https://www.postgresql.org/download/?lang=en )
