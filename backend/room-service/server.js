@@ -470,15 +470,154 @@ app.delete(
   },
 );
 
-app.post('/rooms/:id/invites', (req, res) => {});
+/**
+ * POST /rooms/:id/invites      (Owner protected)
+ * a owner can create a invite to invite a user into a owned room
+ */
+app.post(
+  '/rooms/:id/invites',
+  requireUser,
+  requireMember,
+  requireOwner,
+  async (req, res, next) => {
+    try {
+      const code = crypto.randomBytes(16).toString('base64url');
+      const result = await pool.query(
+        `INSERT INTO invites (room_id, code, created_by, expires_at)
+       VALUES ($1, $2, $3, now() + interval '2 minutes')
+       RETURNING code, expires_at`,
+        [req.params.id, code, req.userId],
+      );
+      res.status(201).json(result.rows[0]);
+    } catch (err) {
+      console.err(
+        `Issue creating a invite from owner ${req.userId} in room ${req.params.id}`,
+      );
+      next(err);
+    }
+  },
+);
 
-app.post('/invites/:code/join', (req, res) => {});
+/**
+ * POST /invites/join      body: { code }
+ * allows a user to use join a room using a valid invite and code
+ */
+app.post('/invites/join', requireUser, async (req, res, next) => {
+  const code = req.body?.code;
+  if (typeof code !== 'string' || code.trim() === '') {
+    return res.status(400).json({ error: 'Code is required' });
+  }
+  try {
+    // Delete invite to prevent another user from using
+    const invite = await pool.query(
+      'DELETE FROM invites WHERE code = $1 AND expires_at > now() RETURNING room_id',
+      [code.trim()],
+    );
+    if (!invite.rows[0]) {
+      return res.status(410).json({ error: 'Invite is invalid or expired' });
+    }
 
+    const roomId = invite.rows[0].room_id;
+    await pool.query(
+      `INSERT INTO room_users (room_id, user_id, role, joined_on)
+       VALUES ($1, $2, 'MEMBER', NOW())
+       ON CONFLICT (room_id, user_id) DO NOTHING`,
+      [roomId, req.userId],
+    );
+
+    const role = await getRole(roomId, req.userId);
+    res.status(201).json({ roomId, role });
+  } catch (err) {
+    console.error(`Issue joining room for user ${req.userId}`, err);
+    next(err);
+  }
+});
+
+// Internal routes used by neighboring microservices
+/**
+ * GET /internal/rooms/:id/messages?limit=50&before=<messageId>
+ * allow microservices to fetch messages from a room
+ */
+app.get('/internal/rooms/:id/messages', async (req, res, next) => {
+  const limit = Math.min(parseInt(req.query.limit, 10) || 50, 100);
+  const before = isUuid(req.query.before) ? req.query.before : null;
+  try {
+    const rows = await fetchMessages(req.params.id, before, limit);
+    res.json(rows);
+  } catch (err) {
+    console.error(`Issue fetching messages for room ${req.params.id}`, err);
+    next(err);
+  }
+});
+
+/**
+ * GET /internal/room/:id/members/:userId
+ * ensures a membership check for other services
+ */
+app.get('/internal/rooms/:id/members/:userId', async (req, res, next) => {
+  try {
+    const role = await getRole(req.params.id, req.params.userId);
+    if (!role) {
+      return res.status(404).json({ error: 'Not a member' });
+    }
+    res.json({ roomId: req.params.id, userId: req.params.userId, role });
+  } catch (err) {
+    console.error(
+      `Issue fetching roomId: ${req.params.id}, userId: ${req.params.userId}, and the users role within the room`,
+      err,
+    );
+    next(err);
+  }
+});
+
+/**
+ * GET /internal/user/:id
+ * get a users information for other services
+ */
+app.get('/internal/users/:id', async (req, res, next) => {
+  if (!isUuid(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid user id' });
+  }
+  try {
+    const result = await pool.query(
+      'SELECT user_id, username, created_at, FROM users WHERE user_id = $1',
+      [req.params.id],
+    );
+    if (!result.rows[0]) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    res.json(result.rows[0]);
+  } catch (err) {
+    console.error(`Issue fetching user given id ${req.params.id}`, err);
+    next(err);
+  }
+});
+
+/**
+ * POST /internal/users/verify      body: { userId } -> { exists: true | false }
+ * checks if a user truly exists for a service
+ */
+app.post('/internal/users/verify', async (req, res, next) => {
+  const userId = req.body?.userId;
+  if (!isUuid(userId)) {
+    return req.status(400).json({ error: 'userId must be UUID' });
+  }
+  try {
+    const result = await pool.query('SELECT 1 FROM users WHERE user_id = $1', [
+      userId,
+    ]);
+    res.json({ exists: result.rows.length > 0 });
+  } catch (err) {
+    console.error(`Issue validating if user ${userId} exits`, err);
+    next(err);
+  }
+});
+
+// other
 app.use((err, req, res, next) => {
   return res.status(500).json({ error: 'Internal server error' });
 });
 
-// other
 app.listen(PORT, () => {
   console.log(`room-service listening on ${PORT}.`);
 });
