@@ -57,6 +57,18 @@ const create = `
         FOREIGN KEY (poster_id) REFERENCES user(id)
     );
 
+    CREATE TABLE invites (
+      invite_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      room_id UUID NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      code VARCHAR(64) NOT NULL UNIQUE,
+      created_by UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+      created_at TIMESTAMP NOT NULL DEFAULT now(),
+      expires_at TIMESTAMP NOT NULL,
+      CHECK (expires_at > created_at)
+    );
+
+    CREATE INDEX invites_expires_at_idx ON invites (expires_at);
+
     CREATE TABLE IF NOT EXISTS summary (
         id VARCHAR(255) PRIMARY KEY DEFAULT gen_random_uuid(),
         room_id VARCHAR(255) NOT NULL,

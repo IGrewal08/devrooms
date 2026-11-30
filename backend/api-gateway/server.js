@@ -1,9 +1,13 @@
 import 'dotenv/config';
+import http from 'node:http';
 import express from 'express';
 import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import jwt from 'jsonwebtoken';
+import { attachSocket } from './socket';
+import { forward } from './forward';
+import { attachSocket, saveAndBroadcast } from './socket';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,6 +19,9 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.use(cors({ origin: 'http://localhost:5173' }));
 app.use(express.json({ limit: '10kb' }));
 
+const server = http.createServer(app);
+const io = attachSocket(server);
+
 const SERVICES = {
   users: process.env.user || 'http://localhost:4001',
   rooms: process.env.room || 'http://localhost:4002',
@@ -24,57 +31,24 @@ const SERVICES = {
 // paths that do not require JWT authentication
 const PUBLIC_PATHS = new Set(['/api/auth/register', '/api/auth/login']);
 
-// ---------- WebSockets ----------
-// TODO: authenticate users once with socket connection
-io.use((socket, next) => {
-  //socket.data.userId = '';
-  next();
-});
+// ---------- Callback: for socket handlers to fetch back data ----------
+export async function callService(
+  serviceName,
+  path,
+  { method = 'GET', body, userId } = {},
+) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (userId) headers['x-user-id'] = userId;
 
-io.on('connection', (socket) => {
-  socket.on('room:join', async ({ roomId }, ack) => {
-    try {
-      // Check user membership in this room
-      const member = await pool.query(
-        `SELECT * FROM room_user WHERE user_id = $1 AND room_id = $2`,
-        [socket.data.userId, roomId],
-      );
-
-      // only respond errors and success message to the sender
-      if (!member) {
-        return ack?.({ ok: false, error: 'Access to this room denied' });
-      }
-
-      await socket.join(roomId);
-      ack?.({ ok: true, roomId });
-    } catch (err) {
-      ack?.({ ok: false, error: 'Failed to join room' });
-    }
+  const upstream = await fetch(`${SERVICES[serviceName]}${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 
-  socket.on('chat:send', async ({ roomId, message }, ack) => {
-    try {
-      const response = await pool.query(
-        `INSERT INTO message (room_id, poster_id, message) VALUES ($1, $2, $3)`[
-          (roomId, socket.data.userId, message)
-        ],
-      );
-      // emit the new message to everyone
-      io.to(roomId).emit('chat:message', response);
-      // let sender know if their message succeeded
-      ack?.({ ok: true, message: response });
-    } catch (err) {
-      ack?.({ ok: false, error: 'Failed to send message' });
-    }
-  });
-
-  socket.on('disconnect', ({ userId }, ack) => {
-    ack?.at({
-      ok: true,
-      message: `[Socket.io] user ${userId} disconnected successfully.`,
-    });
-  });
-});
+  const text = upstream.status === 204 ? '' : await upstream.text();
+  return { status: upstream.status, data: text ? JSON.parse(text) : null };
+}
 
 // ---------- Health ----------
 app.get('/api/health', async (req, res) => {
@@ -150,95 +124,217 @@ async function forward(res, serviceName, path, options = {}) {
 
 // ---------- User ----------
 app.get('/api/auth/me', (req, res) => {
-  forward();
+  forward(res, 'users', '/auth/login', { method: 'POST', body: req.body });
 });
 
-app.post('/api/auth/login');
+app.post('/api/auth/login', (req, res) => {
+  forward(res, 'users', '/auth/login', { method: 'POST', body: req.body });
+});
 
-app.post('/api/auth/register');
+app.get('/api/users/me', (req, res) => {
+  forward(res, 'users', '/users/me', { userId: req.userId });
+});
 
 // ---------- Room ----------
 
-app.get('/api/rooms');
-
-app.get('/api/rooms/:id');
-
-app.post('/api/rooms');
-
-app.patch('/api/rooms/:id');
-
-app.delete('/api/rooms/:id');
-
-// --- Members ---
-app.get('/api/rooms/:id/members');
-
-app.post('/api/rooms/:id/members');
-
-app.delete('/api/rooms/:id/members/:memberId');
-
-app.delete('/api/rooms/:id/members/me');
-
-// --- Messages ---
-app.get('/api/rooms/:id/messages');
-
-app.post('/api/rooms/:id/messages');
-
-app.patch('/api/rooms/:id/messages/:messageId');
-
-app.delete('/api/rooms/:id/messages/:messageId');
-
-// --- Invites ---
-app.post('/api/rooms/:id/invites');
-
-app.post('/api/invites/join');
-
-// GET /rooms   body: { userId }
 app.get('/api/rooms', (req, res) => {
-  forward(res, 'rooms', `/rooms`, {
-    method: 'GET',
-    body: req.body,
+  forward(res, 'rooms', '/rooms', { userId: req.userId });
+});
+
+app.get('/api/rooms/:id', (req, res) => {
+  forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.id)}`, {
+    userId: req.userId,
   });
 });
 
-// GET /rooms/:id   body: { userId }
-app.get('/api/rooms/:id', (req, res) => {
-  forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.id)}`);
+app.post('/api/rooms', (req, res) => {
+  forward(res, 'rooms', '/rooms', {
+    method: 'POST',
+    body: req.body,
+    userId: req.userId,
+  });
 });
 
-// POST /rooms    body: { userId }
-app.post('/api/rooms', (req, res) => {
-  forward(res, 'rooms', '/rooms', { method: 'POST', body: req.body });
+app.patch('/api/rooms/:id', (req, res) => {
+  forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.id)}`, {
+    method: 'PATCH',
+    body: req.body,
+    userId: req.userId,
+  });
+});
+
+app.delete('/api/rooms/:id', (req, res) => {
+  forward(res, 'rooms'`/rooms/${encodeURIComponent(req.params.id)}`, {
+    method: 'DELETE',
+    userId: req.userId,
+  });
+});
+
+// --- Members ---
+app.get('/api/rooms/:id/members', (req, res) => {
+  forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.id)}/members`, {
+    userId: req.userId,
+  });
 });
 
 app.post('/api/rooms/:id/members', (req, res) => {
-  forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.id)}/members`);
+  forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.id)}/members`, {
+    method: 'POST',
+    body: req.body,
+    userId: req.userId,
+  });
 });
 
-app.delete('/api/rooms/:id/members/:userId', (req, res) => {
+app.delete('/api/rooms/:id/members/:memberId', async (req, res) => {
+  const { id, memberId } = req.params;
+  try {
+    const { status, data } = await callService(
+      'rooms',
+      `/rooms/${encodeURIComponent(id)}/members/${encodeURIComponent(memberId)}`,
+      { method: 'DELETE', userId: req.userId },
+    );
+    if (status === 204) {
+      io.in(`user:${memberId}`).socketsLeave(`room:${id}`);
+      io.to(`user:${memberId}`).emit('room:removed', { roomId: id });
+      return res.status(204).end();
+    }
+    res.status(status).json(data);
+  } catch {
+    res
+      .status(502)
+      .json({ error: 'The API Gateway could not reach the rooms service.' });
+  }
+});
+
+app.delete('/api/rooms/:id/members/me', (req, res) => {
   forward(
     res,
     'rooms',
-    `/rooms/${encodeURIComponent(req.params.id)}/members/${encodeURIComponent(req.params.userId)}`,
+    `/rooms/${encodeURIComponent(req.params.id)}/members/me`,
+    {
+      method: 'DELETE',
+      userId: req.userId,
+    },
   );
 });
 
+// --- Messages ---
+app.get('/api/rooms/:id/messages', (req, res) => {
+  forward(
+    res,
+    'rooms',
+    `/rooms/${encodeURIComponent(req.params.id)}/messages${qs(req)}`,
+    {
+      userId: req.userId,
+    },
+  );
+});
+
+app.post('/api/rooms/:id/messages', async (req, res) => {
+  const result = await saveAndBroadcast(
+    io,
+    req.params.id,
+    req.userId,
+    req.body?.body,
+  );
+  res
+    .status(result.ok ? 201 : 400)
+    .json(result.ok ? result.message : { error: result.error });
+  forward(
+    res,
+    'rooms',
+    `/rooms/${encodeURIComponent(req.params.id)}/messages`,
+    {
+      method: 'POST',
+      body: req.body,
+      userId: req.userId,
+    },
+  );
+});
+
+app.patch('/api/rooms/:id/messages/:messageId', async (req, res) => {
+  const { id, messageId } = req.params;
+  try {
+    const { status, data } = await callService(
+      'rooms',
+      `/rooms/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}`,
+      { method: 'PATCH', body: req.body, userId: req.userId },
+    );
+
+    if (status === 200) {
+      // Clients in the room replace the old message with the edited one
+      io.to(`room:${id}`).emit('chat:message:updated', data);
+    }
+    res.status(status).json(data);
+  } catch {
+    res
+      .status(502)
+      .json({ error: 'The API Gateway could not reach the rooms service.' });
+  }
+});
+
+app.delete('/api/rooms/:id/messages/:messageId', async (req, res) => {
+  const { id, messageId } = req.params;
+  try {
+    const { status, data } = await callService(
+      'rooms',
+      `/rooms/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}`,
+      { method: 'DELETE', userId: req.userId },
+    );
+
+    if (status === 204) {
+      // 204 has no body, so the gateway builds the event payload itself
+      io.to(`room:${id}`).emit('chat:message:deleted', {
+        roomId: id,
+        messageId,
+      });
+      return res.status(204).end();
+    }
+    res.status(status).json(data);
+  } catch {
+    res
+      .status(502)
+      .json({ error: 'The API Gateway could not reach the rooms service.' });
+  }
+});
+
+// --- Invites ---
 app.post('/api/rooms/:id/invites', (req, res) => {
-  forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.id)}/invites`);
+  forward(
+    res,
+    'rooms',
+    `/invites/${encodeURIComponent(req.params.id)}/create`,
+    {
+      method: 'POST',
+      body: req.body,
+      userId: req.userId,
+    },
+  );
 });
 
 app.post('/api/invites/join', (req, res) => {
-  forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.code)}/join`);
-});
-
-app.get('/api/rooms/:id/messages', (req, res) => {
-  forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.id)}/messages`);
+  forward(res, 'rooms', '/invites/join', {
+    method: 'POST',
+    body: req.body,
+    userId: req.userId,
+  });
 });
 
 // ---------- AI ----------
-app.get('/api/rooms/:id/summary', (req, res) => {});
+app.get('/api/rooms/:id/summary', (req, res) => {
+  forward(res, 'ai', `/rooms/${encodeURIComponent(req.params.id)}/summary`, {
+    userId: req.userId,
+  });
+});
 
-app.post('/api/rooms/:id/summary', (req, res) => {});
+app.post('/api/rooms/:id/summary', (req, res) => {
+  forward(res, 'ai', `/rooms/${encodeURIComponent(req.params.id)}/summary`, {
+    method: 'POST',
+    userId: req.userId,
+  });
+});
 
+// TODO
 app.get('/api/rooms/:id/diagram', (req, res) => {});
 
 app.post('/api/rooms/:id/diagram', (req, res) => {});
@@ -250,9 +346,6 @@ app.use((err, req, res, next) => {
     .json({ error: 'Request body is not valid JSON.' });
 });
 
-httpServer.listen(PORT, (error) => {
-  if (error) {
-    throw new Error(error);
-  }
-  console.log(`Server listening on PORT ${PORT}.`);
+server.listen(PORT, () => {
+  console.log(`api-gateway listening on port ${PORT}`);
 });
