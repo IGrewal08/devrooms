@@ -1,11 +1,15 @@
 import 'dotenv/config';
 import express from 'express';
-import pool from '../db.config';
+import { createDbPool } from '../db.config';
 import crypto from 'crypto';
 
 const app = express();
 const PORT = process.env.PORT || 4002;
 app.use(express.json());
+
+const pool = createDbPool({
+  database: process.env.ROOM_DB_NAME || 'room_db',
+});
 
 // Validate type userId is a UUID
 const UUID_RE =
