@@ -3,14 +3,17 @@ import 'dotenv/config';
 
 /**
  * Manage DB connections my limiting active users to 10, ideal users are kicked out of connection after 60 seconds.
- * Automatic opening and closing new connections
+ * export as function to create/open a pool per microservice that needs it.
+ * Automatic opening and closing new connections.
  */
-export default new Pool({
-  user: process.env.DB_USER,
-  host: process.env.DB_HOST || 'devrooms',
-  database: process.env.DB_NAME,
-  password: process.env.DB_PASSWORD,
-  port: process.env.DB_PORT || 5432,
-  max: 10,
-  idleTimeoutMillis: 60000,
-});
+export function createDbPool(overrides = {}) {
+  return new Pool({
+    user: overrides.user ?? process.env.DB_USER,
+    host: overrides.host ?? process.env.DB_HOST ?? 'localhost',
+    database: overrides.database ?? process.env.DB_NAME,
+    password: overrides.password ?? process.env.DB_PASSWORD,
+    port: Number(overrides.port ?? process.env.DB_PORT ?? 5432),
+    max: 10,
+    idleTimeoutMillis: 60000,
+  });
+}

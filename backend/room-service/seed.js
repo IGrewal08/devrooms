@@ -1,0 +1,170 @@
+import { Client } from 'pg';
+import 'dotenv/config';
+
+const sql = `
+  DO $$ BEGIN
+    CREATE TYPE room_role AS ENUM ('OWNER', 'MEMBER');
+  EXCEPTION
+    WHEN duplicate_object THEN NULL;
+  END $$;
+
+  CREATE TABLE IF NOT EXISTS rooms (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner_id UUID NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    description VARCHAR(255),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE INDEX IF NOT EXISTS rooms_owner_id_idx ON rooms (owner_id);
+
+  CREATE TABLE IF NOT EXISTS room_members (
+    room_id UUID NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL,
+    role room_role NOT NULL DEFAULT 'MEMBER',
+    joined_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (room_id, user_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS room_members_user_id_idx ON room_members (user_id);
+
+  CREATE TABLE IF NOT EXISTS messages (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    room_id UUID NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    poster_id UUID NOT NULL,
+    message TEXT,
+    client_message_id VARCHAR(255) UNIQUE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE INDEX IF NOT EXISTS messages_room_created_idx ON messages (room_id, created_at);
+
+  CREATE TABLE IF NOT EXISTS invites (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    room_id UUID NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    code VARCHAR(64) NOT NULL UNIQUE,
+    created_by UUID NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP NOT NULL,
+    CHECK (expires_at > created_at)
+  );
+
+  CREATE INDEX IF NOT EXISTS invites_expires_at_idx ON invites (expires_at);
+`;
+
+async function seedRooms() {
+  const userOneId = process.env.SEED_USER_ONE_ID;
+  const userTwoId = process.env.SEED_USER_TWO_ID;
+  if (!userOneId || !userTwoId) {
+    throw new Error(
+      'Set SEED_USER_ONE_ID and SEED_USER_TWO_ID before seeding room_db.',
+    );
+  }
+
+  const client = new Client({
+    user: process.env.ROOM_DB_USER || process.env.DB_USER,
+    host: process.env.ROOM_DB_HOST || process.env.DB_HOST || 'localhost',
+    database: process.env.ROOM_DB_NAME || 'room_db',
+    password: process.env.ROOM_DB_PASSWORD || process.env.DB_PASSWORD,
+    port: Number(process.env.ROOM_DB_PORT || process.env.DB_PORT || 5432),
+  });
+
+  try {
+    console.log('Seeding room_db...');
+    await client.connect();
+    await client.query('BEGIN');
+    await client.query(sql);
+
+    const room1 = await client.query(
+      `INSERT INTO rooms (owner_id, title, description)
+       VALUES ($1, $2, $3)
+       RETURNING id;`,
+      [
+        userOneId,
+        'Initial Room',
+        'Sample room description for the initial room.',
+      ],
+    );
+
+    const room2 = await client.query(
+      `INSERT INTO rooms (owner_id, title, description)
+       VALUES ($1, $2, $3)
+       RETURNING id;`,
+      [
+        userTwoId,
+        'Frontend',
+        'Frontend system design notes, sequences, and API contracts.',
+      ],
+    );
+
+    const initialRoomId = room1.rows[0].id;
+    const frontendRoomId = room2.rows[0].id;
+
+    await client.query(
+      `INSERT INTO room_members (room_id, user_id, role)
+       VALUES
+         ($1, $2, 'OWNER'),
+         ($1, $3, 'MEMBER'),
+         ($4, $3, 'OWNER'),
+         ($4, $2, 'MEMBER')
+       ON CONFLICT (room_id, user_id) DO NOTHING;`,
+      [initialRoomId, userOneId, userTwoId, frontendRoomId],
+    );
+
+    const msg1 = await client.query(
+      `INSERT INTO messages (room_id, poster_id, message, client_message_id)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (client_message_id) DO UPDATE SET message = EXCLUDED.message
+       RETURNING id;`,
+      [
+        initialRoomId,
+        userOneId,
+        'Initial message posted in room.',
+        'client-msg-001',
+      ],
+    );
+
+    const msg2 = await client.query(
+      `INSERT INTO messages (room_id, poster_id, message, client_message_id)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (client_message_id) DO UPDATE SET message = EXCLUDED.message
+       RETURNING id;`,
+      [
+        initialRoomId,
+        userTwoId,
+        "Hey! let's test the AI generated summaries!",
+        'client-msg-002',
+      ],
+    );
+
+    await client.query(
+      `INSERT INTO messages (room_id, poster_id, message, client_message_id)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (client_message_id) DO UPDATE SET message = EXCLUDED.message
+       RETURNING id;`,
+      [
+        frontendRoomId,
+        userTwoId,
+        "Let's map out our APIs for the users schema.",
+        'client-msg-003',
+      ],
+    );
+
+    await client.query('COMMIT');
+    console.log('Seeded room_db:', {
+      initialRoomId,
+      frontendRoomId,
+      msgOneId: msg1.rows[0].id,
+      msgTwoId: msg2.rows[0].id,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Error seeding room_db:', err);
+    throw err;
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+seedRooms();
