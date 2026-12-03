@@ -1,8 +1,3 @@
-import React from 'react';
-
-/**
- * Derives initials from either a string or user object name.
- */
 function getInitials(name = '?') {
     return String(name)
         .trim()
@@ -15,7 +10,6 @@ function getInitials(name = '?') {
 /**
  * RoomMembersList
  * Displays users currently in the active room inside RightPanel.jsx.
- * Supports existing { id, name } objects, string entries, and future { id, username } payloads.
  */
 export default function RoomMembersList({ members = [], onInvite }) {
     const onlineCount = members.filter((m) => m?.online !== false).length;
@@ -42,10 +36,7 @@ export default function RoomMembersList({ members = [], onInvite }) {
                             typeof member === 'object' ? member.online !== false : true;
 
                         return (
-                            <div
-                                key={member?.id || index}
-                                className="dr-member-row"
-                            >
+                            <div key={member?.id || index} className="dr-member-row">
                                 <div className="dr-member-left">
                                     <div className="dr-avatar dr-avatar-sm">
                                         {getInitials(displayName)}
