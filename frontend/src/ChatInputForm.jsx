@@ -1,10 +1,6 @@
-import React from 'react';
-
 /**
  * ChatInputForm
  * Controlled chat composer matching the Figma design.
- * Keeps input state and POST logic inside ChatArea.jsx while adding
- * the typing indicator, @DevAgent trigger button, and Enter/Shift+Enter shortcuts.
  */
 export default function ChatInputForm({
     value,
@@ -14,7 +10,6 @@ export default function ChatInputForm({
     roomName = '',
     typingUsers = [],
 }) {
-    // Enter submits the form; Shift+Enter inserts a newline
     const handleKeyDown = (e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
@@ -24,7 +19,6 @@ export default function ChatInputForm({
         }
     };
 
-    // Prefill @DevAgent mention in the existing inputText state
     const handleInsertAgentMention = () => {
         if (!value.includes('@DevAgent')) {
             onChange(`@DevAgent ${value}`.trimStart());
@@ -36,12 +30,10 @@ export default function ChatInputForm({
 
     return (
         <div className="dr-composer-wrapper">
-            {/* Live typing indicator (ready for Socket.io events) */}
             <div className="dr-typing-indicator">
-                {typingLabel ? `••• ${typingLabel}` : '\u00A0'}
+                {typingLabel ? `\u2022\u2022\u2022 ${typingLabel}` : '\u00A0'}
             </div>
 
-            {/* Preserves #inputContainer ID while applying Figma composer styling */}
             <form onSubmit={onSubmit} id="inputContainer" className="dr-composer-box">
                 <textarea
                     className="dr-composer-input"
@@ -82,7 +74,7 @@ export default function ChatInputForm({
                             disabled={disabled}
                             onClick={handleInsertAgentMention}
                         >
-                            ✦ DevAgent
+                            &#10022; DevAgent
                         </button>
                     </div>
 
