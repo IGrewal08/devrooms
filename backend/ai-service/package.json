@@ -1,18 +1,22 @@
 {
   "name": "ai-service",
   "version": "1.0.0",
-  "description": "",
+  "description": "DevRooms AI Service - room chat summaries with Wikipedia technology definitions",
   "type": "module",
   "main": "server.js",
   "scripts": {
-    "start": "nodemon server.js",
-    "dev": "node --watch index.js"
+    "start": "node server.js",
+    "dev": "nodemon server.js"
   },
   "dependencies": {
+    "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "groq-sdk": "^1.6.0",
     "nodemon": "^3.1.14",
     "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "eslint": "^10.16.0"
   }
 }
