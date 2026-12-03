@@ -1,6 +1,4 @@
-import React from 'react';
 import RoomSummaryCard from './RoomSummaryCard';
-import MermaidDiagramCard from './MermaidDiagramCard';
 
 /**
  * Generates two-letter initials for a user's circular avatar badge.
@@ -16,13 +14,13 @@ function getInitials(name = 'U') {
 
 /**
  * MessageItem
- * Renders an individual chat row matching the DevRooms Figma layout.
- * as well as upcoming DevAgent fields (isAgent, summary, diagram).
+ * Renders an individual chat row matching the DevRooms Figma layout
+ * and embedded DevAgent summary cards.
  */
 export default function MessageItem({ message }) {
-    // Normalize existing backend fields alongside future agentic fields
-    const senderName = message.senderName || message.username || 'User';
-    const content = message.content ?? message.message ?? '';
+    const senderName =
+        message.senderName || message.username || message.poster_id || 'User';
+    const content = message.content ?? message.message ?? message.body ?? '';
     const isAgent = Boolean(message.isAgent || message.is_agent);
     const timestamp =
         message.timestamp ||
@@ -35,12 +33,10 @@ export default function MessageItem({ message }) {
 
     return (
         <li id="chat" className={`dr-message-row ${isAgent ? 'dr-message-agent' : ''}`}>
-            {/* Circular initials avatar for users, rounded square icon for DevAgent */}
             <div className={`dr-avatar ${isAgent ? 'dr-avatar-agent' : ''}`}>
-                {isAgent ? '✦' : getInitials(senderName)}
+                {isAgent ? '\u2726' : getInitials(senderName)}
             </div>
 
-            {/* Header metadata, message body, and optional embedded AI cards */}
             <div className="dr-message-body">
                 <div className="dr-message-header">
                     <span className="posterHeader dr-sender-name">{senderName}</span>
@@ -50,11 +46,7 @@ export default function MessageItem({ message }) {
 
                 {content && <p className="chatContent dr-message-text">{content}</p>}
 
-                {/* Optional DevAgent structured summary card */}
                 {message.summary && <RoomSummaryCard {...message.summary} />}
-
-                {/* Optional DevAgent Mermaid.js diagram card */}
-                {message.diagram && <MermaidDiagramCard {...message.diagram} />}
             </div>
         </li>
     );

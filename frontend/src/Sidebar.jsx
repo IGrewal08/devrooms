@@ -1,81 +1,63 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import UserProfileFooter from './UserProfileFooter';
+import { createRoom, joinRoomWithInvite } from './api';
 
 /**
  * Sidebar (Left Column)
  * Displays the DevRooms brand header, workspace card, active rooms list,
- * inline room creation form, project artifacts section, and user profile footer.
+ * inline room creation form, invite-code join action, project section, and user profile footer.
  */
 export default function Sidebar({
-    rooms: initialRooms,
+    rooms = [],
     currentRoom,
+    currentUser,
     handleChangeRoom,
+    onRoomCreated,
+    onRoomJoined,
+    onOpenSettings,
 }) {
-    const [rooms, setRooms] = useState(initialRooms || []);
-    const [projects, setProjects] = useState([]);
-    const [user, setUser] = useState('test_user_one');
+    const [projects] = useState([]);
     const [newRoomName, setNewRoomName] = useState('');
 
-    // Sync rooms from App.jsx once fetched, or fall back to direct fetch if mounted standalone
-    useEffect(() => {
-        async function fetchSideData() {
-            try {
-                const roomResponse = await fetch('http://localhost:3000/api/rooms');
-                const roomResult = await roomResponse.json();
-
-                if (roomResult.data) {
-                    setRooms(roomResult.data);
-                }
-            } catch (err) {
-                console.error('Failed to fetch rooms in sidebar: ', err);
-            }
-        }
-
-        if (initialRooms && initialRooms.length > 0) {
-            setRooms(initialRooms);
-        } else {
-            fetchSideData();
-        }
-        // TODO create projects (table in db)
-        // TODO fetching diff users on auth (GET /users/me).
-    }, [initialRooms]);
-
-    // Create a new room via POST /api/rooms and append it to the sidebar list
+    // Create a new room via api-gateway and notify App.jsx
     const handleCreateRooms = async (e) => {
         e.preventDefault();
         if (!newRoomName.trim()) return;
 
         try {
-            const response = await fetch('http://localhost:3000/api/rooms', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    userId: 1,
-                    title: newRoomName,
-                    description: 'Room create from sidebar',
-                }),
+            const createdRoom = await createRoom({
+                title: newRoomName.trim(),
+                description: 'Room created from sidebar',
             });
 
-            const result = await response.json();
-
-            if (response.ok) {
-                setRooms((prevRooms) => [...prevRooms, result.data[0]]);
+            if (createdRoom) {
                 setNewRoomName('');
-            } else {
-                console.error('Failed to create room:', result.message);
+                if (onRoomCreated) {
+                    onRoomCreated(createdRoom);
+                }
             }
         } catch (err) {
             console.error('Error creating room: ', err);
         }
     };
 
-    // Normalize user display object for UserProfileFooter
-    const footerUser =
-        typeof user === 'string'
-            ? { username: user, status: 'Online' }
-            : user;
+    const handleJoinInvite = async () => {
+        const code = window.prompt('Enter room invite code:');
+        if (!code || !code.trim()) return;
 
-    // TODO "loading" on fetch
+        try {
+            await joinRoomWithInvite(code.trim());
+            if (onRoomJoined) await onRoomJoined();
+        } catch (err) {
+            console.error('Failed to join room:', err);
+            window.alert(`Could not join room: ${err.message}`);
+        }
+    };
+
+    const footerUser = currentUser
+        ? { username: currentUser.username || 'Guest', status: 'Online' }
+        : { username: 'Guest', status: 'Offline' };
+
     return (
         <aside id="panel" className="dr-sidebar">
             {/* Brand header matching Figma: DevRooms BETA */}
@@ -86,7 +68,7 @@ export default function Sidebar({
             </div>
 
             <div id="sidebarMain">
-                {/* Workspace selector card (Active Projects section) */}
+                {/* Workspace selector card */}
                 <div className="section dr-workspace-card">
                     <div className="dr-workspace-icon">O</div>
                     <div className="dr-workspace-meta">
@@ -144,6 +126,14 @@ export default function Sidebar({
                             +
                         </button>
                     </form>
+
+                    <button
+                        type="button"
+                        className="dr-invite-btn"
+                        onClick={handleJoinInvite}
+                    >
+                        + Join with invite code
+                    </button>
                 </div>
 
                 {/* Project / Shared artifacts section */}
@@ -169,12 +159,7 @@ export default function Sidebar({
             </div>
 
             {/* Bottom tagline and authenticated user status bar */}
-            <UserProfileFooter
-                user={footerUser}
-                onOpenSettings={() => {
-                    // TODO wire auth/account modal once user-service is connected
-                }}
-            />
+            <UserProfileFooter user={footerUser} onOpenSettings={onOpenSettings} />
         </aside>
     );
 }
