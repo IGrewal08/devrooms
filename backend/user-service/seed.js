@@ -4,7 +4,7 @@ import 'dotenv/config';
 const sql = `
     CREATE TABLE IF NOT EXISTS users (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        username VARCHAR(255) NOT NUL UNIQUE,
+        username VARCHAR(255) NOT NULL UNIQUE,
         password VARCHAR(255) NOT NULL,
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
@@ -15,16 +15,16 @@ async function seedUsers() {
     user: process.env.USER_DB_USER || process.env.DB_USER,
     host: process.env.USER_DB_HOST || process.env.DB_HOST || 'localhost',
     database: process.env.USER_DB_NAME || 'user_db',
-    password: process.env.USER_DB_PASSWORD || process.env.USER_DB_PASSWORD,
+    password: process.env.USER_DB_PASSWORD || 'password',
     port: Number(process.env.USER_DB_PORT || process.env.DB_PORT || 5432),
   });
 
-  console.log('Seeding user_db...');
-  await client.connect();
-  await client.query('BEGIN');
-  await client.query(sql);
-
   try {
+    console.log('Seeding user_db...');
+    await client.connect();
+    await client.query('BEGIN');
+    await client.query(sql);
+
     const res1 = await client.query(
       `INSERT INTO users (username, password)
        VALUES ($1, $2)
