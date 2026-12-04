@@ -92,6 +92,9 @@ async function forward(res, serviceName, path, options = {}) {
   const { method = 'GET', body, userId } = options;
   const headers = { 'Content-Type': 'application/json' };
   if (userId) headers['x-user-id'] = userId; // attach userId to header
+  if (process.env.SERVICE_API_KEY) {
+    headers['x-api-key'] = process.env.SERVICE_API_KEY; // internal routes validation only
+  }
 
   let upstream;
   try {
@@ -104,35 +107,44 @@ async function forward(res, serviceName, path, options = {}) {
           : undefined,
     });
   } catch {
-    res.status(502).json({
+    return res.status(502).json({
       error: `The API Gateway could not reach the ${serviceName} service.`,
     });
   }
 
   // for no body on delete simply return status code
-  if (upstream.status === 204) return res.status(204);
-
+  const rawText = await upstream.text();
+  let data;
   try {
-    const data = await upstream.json();
-    res.status(upstream.status).json(data);
+    data = rawText ? JSON.parse(rawText) : null;
   } catch {
-    res.status(upstream.status).json({
-      error: `Upstream ${serviceName} returned invalid or non-JSON response.`,
-    });
+    data = rawText;
   }
+
+  return res.status(upstream.status).json(data);
 }
 
 // ---------- User ----------
-app.get('/api/auth/me', (req, res) => {
-  forward(res, 'users', '/auth/login', { method: 'POST', body: req.body });
+app.get('/api/auth/me', async (req, res) => {
+  await forward(res, 'users', '/auth/me', { userId: req.userId });
 });
 
-app.post('/api/auth/login', (req, res) => {
-  forward(res, 'users', '/auth/login', { method: 'POST', body: req.body });
+app.post('/api/auth/register', async (req, res) => {
+  await forward(res, 'users', 'auth/register', {
+    method: 'POST',
+    body: req.body,
+  });
 });
 
-app.get('/api/users/me', (req, res) => {
-  forward(res, 'users', '/users/me', { userId: req.userId });
+app.post('/api/auth/login', async (req, res) => {
+  await forward(res, 'users', '/auth/login', {
+    method: 'POST',
+    body: req.body,
+  });
+});
+
+app.get('/api/users/me', async (req, res) => {
+  await forward(res, 'users', '/users/me', { userId: req.userId });
 });
 
 // ---------- Room ----------
