@@ -1,0 +1,180 @@
+# yaml-language-server: $schema=https://spec.openapis.org/oas/3.0/schema/2024-10-18
+openapi: 3.0.3
+
+info:
+  title: DevRooms Wiki Service API
+  version: 1.0.0
+  description: Internal integration microservice wrapping the Wikipedia REST and OpenSearch APIs.
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:4004
+    description: Local wiki-service
+tags:
+  - name: Health
+    description: Service health check
+  - name: Wikipedia
+    description: External Wikipedia API wrapper endpoints
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getWikiHealth
+      summary: Service health check
+      responses:
+        '200':
+          description: Wiki service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  service:
+                    type: string
+                    example: wiki-service
+                  port:
+                    type: integer
+                    example: 4004
+  /wiki/summary/{term}:
+    get:
+      tags: [Wikipedia]
+      operationId: getWikiSummary
+      summary: Fetch a concise Wikipedia definition for a technology term
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: term
+          in: path
+          required: true
+          description: Technology or topic name to look up
+          schema:
+            type: string
+            example: WebSocket
+      responses:
+        '200':
+          description: Concise Wikipedia definition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WikiDefinition'
+        '400':
+          description: Invalid search term
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid x-api-key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: No Wikipedia entry found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Upstream Wikipedia API unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /wiki/search:
+    get:
+      tags: [Wikipedia]
+      operationId: searchWiki
+      summary: Search Wikipedia article titles
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Search query
+          schema:
+            type: string
+            example: PostgreSQL
+        - name: limit
+          in: query
+          required: false
+          description: Max number of results (1-10)
+          schema:
+            type: integer
+            default: 5
+      responses:
+        '200':
+          description: Matching Wikipedia articles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query:
+                    type: string
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        title:
+                          type: string
+                        url:
+                          type: string
+                          nullable: true
+        '400':
+          description: Missing or invalid query
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid x-api-key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Upstream Wikipedia API unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: x-api-key
+  schemas:
+    WikiDefinition:
+      type: object
+      required: [term, title, found, definition]
+      properties:
+        term:
+          type: string
+          example: WebSocket
+        title:
+          type: string
+          example: WebSocket
+        found:
+          type: boolean
+          example: true
+        definition:
+          type: string
+          example: WebSocket is a computer communications protocol providing simultaneous two-way communication channels over a single TCP connection.
+        url:
+          type: string
+          nullable: true
+          example: https://en.wikipedia.org/wiki/WebSocket
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          example: Invalid or missing x-api-key.

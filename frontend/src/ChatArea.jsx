@@ -86,6 +86,8 @@ export default function ChatArea({
                     dateLabel: latestSummary.dateLabel || 'Today',
                     points: latestSummary.points || [],
                     definitions: latestSummary.definitions || [],
+                    toolsUsed: latestSummary.toolsUsed || [],
+                    aiGenerated: latestSummary.aiGenerated !== false,
                     footerNote: latestSummary.footerNote,
                 },
             };
