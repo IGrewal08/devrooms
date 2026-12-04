@@ -19,7 +19,7 @@ const sql = `
 
   CREATE INDEX IF NOT EXISTS rooms_owner_id_idx ON rooms (owner_id);
 
-  CREATE TABLE IF NOT EXISTS room_members (
+  CREATE TABLE IF NOT EXISTS room_users (
     room_id UUID NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
     user_id UUID NOT NULL,
     role room_role NOT NULL DEFAULT 'MEMBER',
@@ -27,7 +27,7 @@ const sql = `
     PRIMARY KEY (room_id, user_id)
   );
 
-  CREATE INDEX IF NOT EXISTS room_members_user_id_idx ON room_members (user_id);
+  CREATE INDEX IF NOT EXISTS room_users_user_id_idx ON room_users (user_id);
 
   CREATE TABLE IF NOT EXISTS messages (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -102,7 +102,7 @@ async function seedRooms() {
     const frontendRoomId = room2.rows[0].id;
 
     await client.query(
-      `INSERT INTO room_members (room_id, user_id, role)
+      `INSERT INTO room_users (room_id, user_id, role)
        VALUES
          ($1, $2, 'OWNER'),
          ($1, $3, 'MEMBER'),

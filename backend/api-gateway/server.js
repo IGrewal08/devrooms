@@ -168,6 +168,10 @@ app.delete('/api/rooms/:id', (req, res) => {
     method: 'DELETE',
     userId: req.userId,
   });
+  callService('ai', `internal/rooms/${encodeURIComponent(req.params.id)}`, {
+    method: 'DELETE',
+    userId: req.userId,
+  });
 });
 
 // --- Members ---

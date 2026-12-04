@@ -14,6 +14,11 @@ const pool = createDbPool({
   database: process.env.AI_DB_NAME || 'ai_db',
 });
 
+// call /internal/rooms/:id/members/:userId on room-service before gen summaries or diagrams
+// call /internal/rooms/:id/message?limit=50 on room-service (for messages)
+
+// internal
+// DELETE /api/rooms/:id delete a room's summary, diagram, and process logs via it's id
 app.listen(PORT, () => {
   console.log(`ai-service listening on ${PORT}.`);
 });

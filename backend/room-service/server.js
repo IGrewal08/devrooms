@@ -41,7 +41,7 @@ async function fetchMessages(roomId, before, limit) {
 }
 
 /**
- * all routes are protected x-user-id header so a middleware is used here
+ * all routes are protected x-user-id header so a middleware is used here (used with JWT)
  */
 function requireUser(req, res, next) {
   const userId = req.get('x-user-id');
@@ -234,7 +234,7 @@ app.delete(
 
 /**
  * GET /rooms/:id/members
- * get a list of members within a room
+ * get a list of members within a room by calling internal route on user-service
  */
 app.get(
   '/rooms/:id/members',
@@ -242,14 +242,30 @@ app.get(
   requireMember,
   async (req, res, next) => {
     try {
-      const result = await pool.query(
-        `SELECT ru.user_id, u.username, ru.role, ru.joined_on
-       FROM room_users ru
-       JOIN users u ON u.user_id = ru.user_id
-       WHERE ru.room_id = $1
-       ORDER BY ru.joined_on`,
+      const membersResult = await pool.query(
+        `SELECT user_i, role, joined_on
+        FROM room_users
+        WHERE room_id $1
+        ORDER BY joined_on`,
         [req.params.id],
       );
+
+      const memberRows = membersResult.Result.rows;
+      if (memberRows.length === 0) {
+        return res.json([]);
+      }
+
+      // ensure unique user ids
+      const uniqueUserIds = [...new Set(memberRows.map((row) => row.user_id))];
+      const userResults = await fetch(
+        `${process.env.user}/internal/users?${new URLSearchParams({ ids: uniqueUserIds.join(',') }).toString()}`,
+      );
+
+      if (!userResults.ok) {
+        next(userResults);
+      }
+
+      const result = userResults.json();
       res.json(result.rows);
     } catch (err) {
       console.error(`Issue fetching all member for room ${req.params.id}`, err);
@@ -574,51 +590,9 @@ app.get('/internal/rooms/:id/members/:userId', async (req, res, next) => {
   }
 });
 
-/**
- * GET /internal/user/:id
- * get a users information for other services
- */
-app.get('/internal/users/:id', async (req, res, next) => {
-  if (!isUuid(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid user id' });
-  }
-  try {
-    const result = await pool.query(
-      'SELECT user_id, username, created_at, FROM users WHERE user_id = $1',
-      [req.params.id],
-    );
-    if (!result.rows[0]) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-    res.json(result.rows[0]);
-  } catch (err) {
-    console.error(`Issue fetching user given id ${req.params.id}`, err);
-    next(err);
-  }
-});
-
-/**
- * POST /internal/users/verify      body: { userId } -> { exists: true | false }
- * checks if a user truly exists for a service
- */
-app.post('/internal/users/verify', async (req, res, next) => {
-  const userId = req.body?.userId;
-  if (!isUuid(userId)) {
-    return req.status(400).json({ error: 'userId must be UUID' });
-  }
-  try {
-    const result = await pool.query('SELECT 1 FROM users WHERE user_id = $1', [
-      userId,
-    ]);
-    res.json({ exists: result.rows.length > 0 });
-  } catch (err) {
-    console.error(`Issue validating if user ${userId} exits`, err);
-    next(err);
-  }
-});
-
 // other
 app.use((err, req, res, next) => {
+  console.error(err);
   return res.status(500).json({ error: 'Internal server error' });
 });
 
