@@ -27,24 +27,27 @@ const pool = db.createDbPool({
 app.use(cors());
 app.use(express.json());
 
+// Validate type userId is a UUID
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuid(value) {
+  return typeof value === 'string' && UUID_RE.test(value);
+}
+
 /**
  * Health check endpoint for verifying service availability.
  */
-function healthCheck(req, res) {
+
+app.get('/health', (req, res) => {
   return res.status(200).json({
     service: 'user-service',
     status: 'ok',
     port: Number(PORT),
   });
-}
-
-app.get('/health', healthCheck);
+});
 
 // --- Helper functions & route handlers will be added below in subsequent commits ---
-
-app.listen(PORT, () => {
-  console.log(`User Service listening on port ${PORT}`);
-});
 
 /**
  * Hashes a plaintext password using Node's built-in scrypt with a random salt.
@@ -117,7 +120,7 @@ function parseStubToken(token) {
  * Registers a new user account in PostgreSQL and returns the created profile + stub token.
  * Expected body: { username, email, password, role? }
  */
-async function registerUser(req, res) {
+app.post('/auth/register', async (req, res) => {
   try {
     const { username, email, password, role = 'member' } = req.body;
 
@@ -162,20 +165,16 @@ async function registerUser(req, res) {
       });
     }
     console.error('[registerUser] Error:', err);
-    return res
-      .status(500)
-      .json({ error: 'Internal server error during registration.' });
+    err.exposeMessage = 'Internal server error during registration';
   }
-}
-
-app.post('/auth/register', registerUser);
+});
 
 /**
  * POST /auth/login
  * Authenticates a user by email (or username) and password.
  * Expected body: { email, password } or { username, password }
  */
-async function loginUser(req, res) {
+app.post('/auth/login', async (req, res) => {
   try {
     const { email, username, password } = req.body;
 
@@ -219,13 +218,10 @@ async function loginUser(req, res) {
     });
   } catch (err) {
     console.error('[loginUser] Error:', err);
-    return res
-      .status(500)
-      .json({ error: 'Internal server error during login.' });
+    err.exposeMessage = 'Internal server error during login.';
+    next(err);
   }
-}
-
-app.post('/auth/login', loginUser);
+});
 
 /**
  * GET /users/me
@@ -233,7 +229,7 @@ app.post('/auth/login', loginUser);
  * Reads user ID from API Gateway header (`x-user-id`) or stub Bearer token.
  * TODO (JWT): Validate real JWT or rely on gateway-verified identity headers.
  */
-async function getCurrentUser(req, res) {
+app.get('/users/me', async (req, res) => {
   try {
     // Prefer gateway-forwarded user ID; fall back to stub token for direct testing
     const gatewayUserId = req.headers['x-user-id'];
@@ -261,50 +257,35 @@ async function getCurrentUser(req, res) {
     return res.status(200).json({ user: result.rows[0] });
   } catch (err) {
     console.error('[getCurrentUser] Error:', err);
-    return res
-      .status(500)
-      .json({ error: 'Internal server error fetching profile.' });
+    err.exposeMessage = 'Internal server error fetching profile';
+    next(err);
   }
-}
-
-app.get('/users/me', getCurrentUser);
+});
 
 /**
  * GET /internal/users/:id
  * Internal microservice endpoint called by room-service to look up usernames/profiles.
  * Not intended to be exposed directly to public clients through the API Gateway.
  */
-async function getInternalUserById(req, res) {
+app.get('/internal/users/:id', async (req, res) => {
+  if (!isUuid(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid user id' });
+  }
   try {
-    const { id } = req.params;
-
-    if (!id) {
-      return res.status(400).json({ error: 'User ID parameter is required.' });
+    const result = await pool.query(
+      'SELECT user_id, username, created_at, FROM users WHERE user_id = $1',
+      [req.params.id],
+    );
+    if (!result.rows[0]) {
+      return res.status(404).json({ error: 'User not found' });
     }
-
-    // Return only lightweight, non-sensitive identity fields needed by room-service
-    const query = `
-      SELECT id, username, role
-      FROM users
-      WHERE id = $1
-      LIMIT 1
-    `;
-
-    const result = await pool.query(query, [id]);
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: `User with id ${id} not found.` });
-    }
-
-    return res.status(200).json({ user: result.rows[0] });
+    res.json(result.rows[0]);
   } catch (err) {
     console.error('[getInternalUserById] Error:', err);
-    return res
-      .status(500)
-      .json({ error: 'Internal server error during user lookup.' });
+    err.exposeMessage = 'Internal server error during user lookup.';
+    next(err);
   }
-}
-
-app.get('/internal/users/:id', getInternalUserById);
+});
 
 /**
  * POST /internal/users/verify
@@ -314,25 +295,21 @@ app.get('/internal/users/:id', getInternalUserById);
  * TODO (JWT): Replace parseStubToken(token) with jwt.verify(token, process.env.JWT_SECRET)
  *             and handle TokenExpiredError / JsonWebTokenError cleanly.
  */
-async function verifyInternalToken(req, res) {
+app.post('/internal/users/verify', async (req, res) => {
+  const token = extractToken(req);
+
+  if (!token) {
+    return res.status(400).json({
+      valid: false,
+      error: 'Token is required for verification.',
+    });
+  }
+
+  const userId = parseStubToken(token);
+  if (!isUuid(userId)) {
+    return req.status(400).json({ error: 'userId must be UUID' });
+  }
   try {
-    const token = extractToken(req);
-
-    if (!token) {
-      return res.status(400).json({
-        valid: false,
-        error: 'Token is required for verification.',
-      });
-    }
-
-    const userId = parseStubToken(token);
-    if (!userId) {
-      return res.status(401).json({
-        valid: false,
-        error: 'Invalid or malformed token.',
-      });
-    }
-
     const query = `
       SELECT id, username, email, role
       FROM users
@@ -354,11 +331,60 @@ async function verifyInternalToken(req, res) {
     });
   } catch (err) {
     console.error('[verifyInternalToken] Error:', err);
-    return res.status(500).json({
-      valid: false,
-      error: 'Internal server error during token verification.',
-    });
+    err.exposeMessage = `Internal server error during token verification`;
+    next(err);
   }
-}
+});
 
-app.post('/internal/users/verify', verifyInternalToken);
+/**
+ * GET /internal/users?ids=<uuid>,<uuid>
+ * Get a list of users and ensures each user is a valid and existing user
+ */
+app.get('/internal/users', verifyInternalToken, async (req, res, next) => {
+  try {
+    const rawIds = String(req.query.ids || '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+
+    if (rawIds.length === 0) {
+      return res.json([]);
+    }
+
+    // validate every ID as a UUID
+    const validIds = [...new Set(rawIds.filter((id) => isUuid(id)))];
+
+    if (validIds.length === 0) {
+      return res
+        .status(400)
+        .json({ error: 'Invalid user IDs in query parameter' });
+    }
+
+    const result = await pool.query(
+      `SELECT user_id, username
+      FROM users
+      WHERE user_id = ANY($1::uuid[])`,
+      [validIds],
+    );
+
+    return res.json(result.rows);
+  } catch (err) {
+    console.error('Issues identifying all user validity', err);
+    err.exposeMessage = `Issue fetching all members ${req.query.ids.split(', ')}`;
+    next(err);
+  }
+});
+
+// catch all other errors
+app.use((err, req, res, next) => {
+  console.error(err);
+
+  const status = err.status || 500;
+  const message =
+    err.exposeMessage || (status < 500 ? err.message : 'Internal server error');
+  return res.status(status).json({ error: message });
+});
+
+app.listen(PORT, () => {
+  console.log(`User Service listening on port ${PORT}`);
+});
