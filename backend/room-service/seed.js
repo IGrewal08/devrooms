@@ -1,6 +1,9 @@
 import { Client } from 'pg';
 import 'dotenv/config';
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 const sql = `
   DO $$ BEGIN
     CREATE TYPE room_role AS ENUM ('OWNER', 'MEMBER');
@@ -56,9 +59,16 @@ const sql = `
 async function seedRooms() {
   const userOneId = process.env.SEED_USER_ONE_ID;
   const userTwoId = process.env.SEED_USER_TWO_ID;
+
   if (!userOneId || !userTwoId) {
     throw new Error(
       'Set SEED_USER_ONE_ID and SEED_USER_TWO_ID before seeding room_db.',
+    );
+  }
+
+  if (!UUID_RE.text(userOneId) || !UUID_RE.test(userTwoId)) {
+    throw new Error(
+      'SEED_USER_ONE_ID and SEED_USER_TWO_ID must be valid UUIDs.',
     );
   }
 
@@ -79,6 +89,9 @@ async function seedRooms() {
     const room1 = await client.query(
       `INSERT INTO rooms (owner_id, title, description)
        VALUES ($1, $2, $3)
+       ON CONFLICT (owner_id, title) DO UPDATE
+        SET description = EXCLUDED.description,
+          update_at = CURRENT_TIMESTAMP
        RETURNING id;`,
       [
         userOneId,
@@ -90,6 +103,9 @@ async function seedRooms() {
     const room2 = await client.query(
       `INSERT INTO rooms (owner_id, title, description)
        VALUES ($1, $2, $3)
+       ON CONFLICT (owner_id, title) DO UPDATE
+       SET description = EXCLUDED.description,
+        updated_at = CURRENT_TIMESTAMP
        RETURNING id;`,
       [
         userTwoId,
@@ -108,7 +124,8 @@ async function seedRooms() {
          ($1, $3, 'MEMBER'),
          ($4, $3, 'OWNER'),
          ($4, $2, 'MEMBER')
-       ON CONFLICT (room_id, user_id) DO NOTHING;`,
+       ON CONFLICT (room_id, user_id) DO UPDATE
+        SET role = EXCLUDED.role;`,
       [initialRoomId, userOneId, userTwoId, frontendRoomId],
     );
 
@@ -149,6 +166,13 @@ async function seedRooms() {
         "Let's map out our APIs for the users schema.",
         'client-msg-003',
       ],
+    );
+
+    await client.query(
+      `
+      INSERT INTO invites (room_id, code, created_by, expires_at)
+      VALUES ($1, $2, $3, CURRENT_TIMESTAMP + INTERVAL '7 days') ON CONFLICT (code) DO NOTHING;`,
+      [initialRoomId, 'INIT-ROOM-INVITE', userOneId],
     );
 
     await client.query('COMMIT');
