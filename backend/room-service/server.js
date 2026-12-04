@@ -4,7 +4,7 @@ import { createDbPool } from '../db.config';
 import crypto from 'crypto';
 
 const app = express();
-const PORT = process.env.PORT || 4002;
+const PORT = Number(process.env.PORT || 4002);
 app.use(express.json());
 
 const pool = createDbPool({
@@ -31,9 +31,9 @@ async function getRole(roomId, userId) {
 // For shared route between public and internal routes
 async function fetchMessages(roomId, before, limit) {
   const result = await pool.query(
-    `SELECT message_id, room_id, poster_id, body, created_at 
+    `SELECT id AS message_id, room_id, poster_id, message as body, created_at 
     FROM messages WHERE room_id = $1 AND ($2::uuid IS NULL OR created_at < 
-    (SELECT created_at FROM messages WHERE message_id = $2::uuid))
+    (SELECT created_at FROM messages WHERE id = $2::uuid))
     ORDER BY created_at DESC LIMIT $3`,
     [roomId, before || null, limit],
   );
@@ -65,9 +65,9 @@ async function requireMember(req, res, next) {
       return res.status(403).json({ error: 'Not a member of this room' });
     }
     req.role = role;
-    next();
+    return next();
   } catch (err) {
-    next(err);
+    return next(err);
   }
 }
 
@@ -80,14 +80,27 @@ function requireOwner(req, res, next) {
       .status(403)
       .json({ message: 'Only the owner is authorized to do this.' });
   }
-  next();
+  return next();
+}
+
+/**
+ * authorization for internal routes
+ */
+function requireInternalAuth(req, res, next) {
+  const key = process.env.SERVICE_API_KEY;
+  const providedKey = req.get('x-api-key');
+
+  if (!key || providedKey !== key) {
+    return res.status(401).json({ error: 'Unauthorized internal request ' });
+  }
+  return next();
 }
 
 /**
  * health check
  */
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok ', service: 'room-service', items: items.length });
+  res.json({ status: 'ok ', service: 'room-service', port: PORT });
 });
 
 /**
@@ -97,17 +110,18 @@ app.get('/health', (req, res) => {
 app.get('/rooms', requireUser, async (req, res, next) => {
   try {
     const results = await pool.query(
-      `SELECT r.room_id, r.title, r.description, r.user_id AS owner_id, r.created_at, ru.role
+      `SELECT r.id AS room_id, r.title, r.description, r.owner_id, r.created_at, ru.role
        FROM rooms r
-       JOIN room_users ru ON ru.room_id = r.room_id
+       JOIN room_users ru ON ru.room_id = r.id
        WHERE ru.user_id = $1
        ORDER BY r.created_at DESC`,
       [req.userId],
     );
-    res.json(results.rows);
+    return res.json(results.rows);
   } catch (err) {
     console.error(`Issue fetching room for user ${req.userId}`, err);
-    next(err);
+    err.exposeMessage = 'Failed to fetch rooms';
+    return next(err);
   }
 });
 
@@ -129,15 +143,15 @@ app.post('/rooms', requireUser, async (req, res, next) => {
     await client.query('BEGIN');
 
     const roomResult = await client.query(
-      `INSERT INTO rooms (user_id, title, description)
+      `INSERT INTO rooms (owner_id, title, description)
        VALUES ($1, $2, $3)
-       RETURNING room_id, user_id AS owner_id, title, description, created_at`,
+       RETURNING id AS room_id, owner_id, title, description, created_at`,
       [req.userId, title.trim(), description || null],
     );
     const room = roomResult.rows[0];
 
     await client.query(
-      `INSERT INTO room_users (room_id, user_id, role, joined_on)
+      `INSERT INTO room_users (room_id, user_id, role, joined_at)
        VALUES ($1, $2, 'OWNER', NOW())`,
       [room.room_id, req.userId],
     );
@@ -160,7 +174,7 @@ app.post('/rooms', requireUser, async (req, res, next) => {
 app.get('/rooms/:id', requireUser, requireMember, async (req, res, next) => {
   try {
     const result = await pool.query(
-      'SELECT room_id, user_id AS owner_id, title, description, created_at FROM rooms WHERE room_id = $1',
+      'SELECT id AS room_id, owner_id, title, description, created_at FROM rooms WHERE id = $1',
       [req.params.id],
     );
     if (!result.rows[0]) {
@@ -168,10 +182,13 @@ app.get('/rooms/:id', requireUser, requireMember, async (req, res, next) => {
         message: 'Room not found.',
       });
     }
-    res.status(200).json({ data: { ...result.rows[0], role: req.role } });
+    return res
+      .status(200)
+      .json({ data: { ...result.rows[0], role: req.role } });
   } catch (err) {
     console.error(`Issue fetching room for room ${req.params.id}: `, err);
-    next(err);
+    err.exposeMessage = 'Failed to fetch room';
+    return next(err);
   }
 });
 
@@ -192,19 +209,26 @@ app.patch(
     ) {
       return res.status(400).json({ error: 'Title cannot be empty' });
     }
+
     try {
       const result = await pool.query(
         `UPDATE rooms
        SET title = COALESCE($2, title),
            description = COALESCE($3, description)
+           updated_at = NOW()
        WHERE room_id = $1
-       RETURNING room_id, user_id AS owner_id, title, description, created_at`,
+       RETURNING id AS room_id, owner_id, title, description, created_at`,
         [req.params.id, title ? title.trim() : null, description ?? null],
       );
-      res.json(result.rows[0]);
+
+      if (!result.row[0]) {
+        return res.status(404).json({ error: 'Room not found.' });
+      }
+      return res.json(result.rows[0]);
     } catch (err) {
       console.error(`Issues updating room data for room ${req.params.id}`, err);
-      next(err);
+      err.exposeMessage = 'Failed to update room';
+      return next(err);
     }
   },
 );
@@ -220,14 +244,15 @@ app.delete(
   requireOwner,
   async (req, res, next) => {
     try {
-      await pool.query('DELETE FROM rooms WHERE room_id = $1', [req.params.id]);
-      res.status(204).end();
+      await pool.query('DELETE FROM rooms WHERE id = $1', [req.params.id]);
+      return res.status(204).end();
     } catch (err) {
       console.error(
         `Issue deleting room and room data for room ${req.params.id}`,
         err,
       );
-      next(err);
+      err.exposeMessage = 'Failed to delete room';
+      return next(err);
     }
   },
 );
@@ -243,10 +268,10 @@ app.get(
   async (req, res, next) => {
     try {
       const membersResult = await pool.query(
-        `SELECT user_i, role, joined_on
+        `SELECT user_id, role, joined_at
         FROM room_users
         WHERE room_id $1
-        ORDER BY joined_on`,
+        ORDER BY joined_at`,
         [req.params.id],
       );
 
@@ -257,19 +282,31 @@ app.get(
 
       // ensure unique user ids
       const uniqueUserIds = [...new Set(memberRows.map((row) => row.user_id))];
+      const queryParams = new URLSearchParams({ ids: uniqueUserIds.join(',') });
       const userResults = await fetch(
-        `${process.env.user}/internal/users?${new URLSearchParams({ ids: uniqueUserIds.join(',') }).toString()}`,
+        `${process.env.USER_SERVICE}/internal/users?${queryParams.toString()}`,
+        {
+          headers: {
+            'x-api-key': `${process.env.SERVICE_API_KEY}`,
+          },
+        },
       );
 
       if (!userResults.ok) {
-        next(userResults);
+        const err = new Error('Failed to load usernames from user-service');
+        err.status = 502;
+        err.exposeMessage = 'Could not load room member usernames';
+        return next(err);
       }
 
+      const users = await userResults.json();
+      // TODO~~~~
       const result = userResults.json();
-      res.json(result.rows);
+      return res.json(result.rows);
     } catch (err) {
       console.error(`Issue fetching all member for room ${req.params.id}`, err);
-      next(err);
+      err.exposeMessage = `Issue fetching all members for room${req.params.id}`;
+      return next(err);
     }
   },
 );
@@ -293,13 +330,14 @@ app.delete(
         'DELETE FROM room_users WHERE room_id = $1 AND user_id = $2',
         [req.params.id, req.userId],
       );
-      res.status(204).end();
+      return res.status(204).end();
     } catch (err) {
       console.error(
         `Issue removing member ${req.userId} from this room ${req.params.id}`,
         err,
       );
-      next(err);
+      err.exposeMessage = 'Failed to leave room';
+      return next(err);
     }
   },
 );
@@ -323,6 +361,7 @@ app.delete(
         .status(400)
         .json({ error: 'Use DELETE /members/me to leave room' });
     }
+
     try {
       const targetRole = await getRole(req.params.id, memberId);
       if (!targetRole) {
@@ -336,13 +375,14 @@ app.delete(
         'DELETE FROM room_users WHERE room_id = $1 AND user_id = $2',
         [req.params.id, memberId],
       );
-      res.status(204).end();
+      return res.status(204).end();
     } catch (err) {
       console.error(
         `Issue removing member ${memberId} from room ${req.params.id}`,
         err,
       );
-      next(err);
+      err.exposeMessage = 'Failed to remove member';
+      return next(err);
     }
   },
 );
@@ -360,10 +400,11 @@ app.get(
     const before = isUuid(req.query.before) ? req.query.before : null;
     try {
       const rows = await fetchMessages(req.params.id, before, limit);
-      res.json(rows);
+      return res.json(rows);
     } catch (err) {
       console.error(`Issue fetching messages for room ${req.params.id}`, err);
-      next(err);
+      err.exposeMessage = 'Failed to fetch messages';
+      return next(err);
     }
   },
 );
@@ -385,18 +426,19 @@ app.post(
     }
     try {
       const result = await pool.query(
-        `INSERT INTO messages (room_id, poster_id, body)
+        `INSERT INTO messages (room_id, poster_id, message)
        VALUES ($1, $2, $3)
-       RETURNING message_id, room_id, poster_id, body, created_at`,
+       RETURNING id AS message_id, room_id, poster_id, message, created_at`,
         [req.params.id, req.userId, text.trim()],
       );
-      res.status(201).json(result.rows[0]);
+      return res.status(201).json(result.rows[0]);
     } catch (err) {
       console.error(
         `Issue posting message into room ${req.params.id} for user ${req.userId}`,
         err,
       );
-      next(err);
+      err.exposeMessage = 'Failed to post message';
+      return next(err);
     }
   },
 );
@@ -422,7 +464,7 @@ pp.patch(
     }
     try {
       const existing = await pool.query(
-        'SELECT poster_id FROM messages WHERE message_id = $1 AND room_id = $2',
+        'SELECT poster_id FROM messages WHERE id = $1 AND room_id = $2',
         [messageId, req.params.id],
       );
       if (!existing.rows[0]) {
@@ -433,18 +475,19 @@ pp.patch(
       }
 
       const result = await pool.query(
-        `UPDATE messages SET body = $1
-       WHERE message_id = $2
-       RETURNING message_id, room_id, poster_id, body, created_at`,
+        `UPDATE messages SET message = $1
+       WHERE id = $2
+       RETURNING id AS message_id, room_id, poster_id, message, created_at`,
         [text.trim(), messageId],
       );
-      res.json(result.rows[0]);
+      return res.json(result.rows[0]);
     } catch (err) {
       console.error(
         `Issue updating message ${messageId} for user ${req.userId} in room ${req.params.id}`,
         err,
       );
-      next(err);
+      err.exposeMessage = 'Failed to update message';
+      return next(err);
     }
   },
 );
@@ -464,7 +507,7 @@ app.delete(
     }
     try {
       const existing = await pool.query(
-        'SELECT poster_id FROM messages WHERE message_id = $1 AND room_id = $2',
+        'SELECT poster_id FROM messages WHERE id = $1 AND room_id = $2',
         [messageId, req.params.id],
       );
       if (!existing.rows[0]) {
@@ -476,16 +519,15 @@ app.delete(
           .json({ error: 'Only the author can delete their message' });
       }
 
-      await pool.query('DELETE FROM messages WHERE message_id = $1', [
-        messageId,
-      ]);
-      res.status(204).end();
+      await pool.query('DELETE FROM messages WHERE id = $1', [messageId]);
+      return res.status(204).end();
     } catch (err) {
       console.error(
         `Issue deleting message ${messageId} for user ${req.userId} in room ${req.params.id}`,
         err,
       );
-      next(err);
+      err.exposeMessage = 'Failed to delete message';
+      return next(err);
     }
   },
 );
@@ -501,6 +543,7 @@ app.post(
   requireOwner,
   async (req, res, next) => {
     try {
+      // create a random code to let a user join a owned room
       const code = crypto.randomBytes(16).toString('base64url');
       const result = await pool.query(
         `INSERT INTO invites (room_id, code, created_by, expires_at)
@@ -508,12 +551,13 @@ app.post(
        RETURNING code, expires_at`,
         [req.params.id, code, req.userId],
       );
-      res.status(201).json(result.rows[0]);
+      return res.status(201).json(result.rows[0]);
     } catch (err) {
       console.err(
         `Issue creating a invite from owner ${req.userId} in room ${req.params.id}`,
       );
-      next(err);
+      err.exposeMessage = 'Failed to create invite';
+      return next(err);
     }
   },
 );
@@ -527,29 +571,44 @@ app.post('/invites/join', requireUser, async (req, res, next) => {
   if (typeof code !== 'string' || code.trim() === '') {
     return res.status(400).json({ error: 'Code is required' });
   }
+
+  const client = await pool.connect();
   try {
+    await client.query('BEGIN');
+
     // Delete invite to prevent another user from using
     const invite = await pool.query(
       'DELETE FROM invites WHERE code = $1 AND expires_at > now() RETURNING room_id',
       [code.trim()],
     );
+
     if (!invite.rows[0]) {
+      await client.query('ROLLBACK');
       return res.status(410).json({ error: 'Invite is invalid or expired' });
     }
 
     const roomId = invite.rows[0].room_id;
     await pool.query(
-      `INSERT INTO room_users (room_id, user_id, role, joined_on)
+      `INSERT INTO room_users (room_id, user_id, role, joined_at)
        VALUES ($1, $2, 'MEMBER', NOW())
        ON CONFLICT (room_id, user_id) DO NOTHING`,
       [roomId, req.userId],
     );
 
-    const role = await getRole(roomId, req.userId);
-    res.status(201).json({ roomId, role });
+    const role = await client.query(
+      'SELECT role FROM room_users WHERE room_id = $1 AND user_id = $2',
+    );
+
+    await client.query('COMMIT');
+    return res
+      .status(201)
+      .json({ roomId, role: role.rows[0]?.role || 'MEMBER' });
   } catch (err) {
     console.error(`Issue joining room for user ${req.userId}`, err);
-    next(err);
+    err.exposeMessage = 'Failed to join room with invite';
+    return next(err);
+  } finally {
+    client.release();
   }
 });
 
@@ -558,42 +617,65 @@ app.post('/invites/join', requireUser, async (req, res, next) => {
  * GET /internal/rooms/:id/messages?limit=50&before=<messageId>
  * allow microservices to fetch messages from a room
  */
-app.get('/internal/rooms/:id/messages', async (req, res, next) => {
-  const limit = Math.min(parseInt(req.query.limit, 10) || 50, 100);
-  const before = isUuid(req.query.before) ? req.query.before : null;
-  try {
-    const rows = await fetchMessages(req.params.id, before, limit);
-    res.json(rows);
-  } catch (err) {
-    console.error(`Issue fetching messages for room ${req.params.id}`, err);
-    next(err);
-  }
-});
+app.get(
+  '/internal/rooms/:id/messages',
+  requireInternalAuth,
+  async (req, res, next) => {
+    if (!isUuid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid room id' });
+    }
+    const limit = Math.min(parseInt(req.query.limit, 10) || 50, 100);
+    const before = isUuid(req.query.before) ? req.query.before : null;
+    try {
+      const rows = await fetchMessages(req.params.id, before, limit);
+      return res.json(rows);
+    } catch (err) {
+      console.error(`Issue fetching messages for room ${req.params.id}`, err);
+      err.exposeMessage = 'Failed to fetch room messages';
+      return next(err);
+    }
+  },
+);
 
 /**
  * GET /internal/room/:id/members/:userId
  * ensures a membership check for other services
  */
-app.get('/internal/rooms/:id/members/:userId', async (req, res, next) => {
-  try {
-    const role = await getRole(req.params.id, req.params.userId);
-    if (!role) {
-      return res.status(404).json({ error: 'Not a member' });
+app.get(
+  '/internal/rooms/:id/members/:userId',
+  requireInternalAuth,
+  async (req, res, next) => {
+    if (!isUuid(req.params.id) || !isUuid(req.params.userId)) {
+      return res.status(400).json({ error: 'Invalid room id or user id' });
     }
-    res.json({ roomId: req.params.id, userId: req.params.userId, role });
-  } catch (err) {
-    console.error(
-      `Issue fetching roomId: ${req.params.id}, userId: ${req.params.userId}, and the users role within the room`,
-      err,
-    );
-    next(err);
-  }
-});
+    try {
+      const role = await getRole(req.params.id, req.params.userId);
+      if (!role) {
+        return res.status(404).json({ error: 'Not a member' });
+      }
+      return res.json({
+        roomId: req.params.id,
+        userId: req.params.userId,
+        role,
+      });
+    } catch (err) {
+      console.error(
+        `Issue fetching roomId: ${req.params.id}, userId: ${req.params.userId}, and the users role within the room`,
+        err,
+      );
+      err.exposeMessage = 'Failed to verify room membership';
+      return next(err);
+    }
+  },
+);
 
 // other
 app.use((err, req, res, next) => {
   console.error(err);
-  return res.status(500).json({ error: 'Internal server error' });
+  const status = err.status || 500;
+  const message =
+    err.exposeMessage || (status < 500 ? err.message : 'Internal server error');
+  return res.status(status).json({ error: message });
 });
 
 app.listen(PORT, () => {
