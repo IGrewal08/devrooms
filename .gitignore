@@ -108,3 +108,7 @@ dist
 .yarn/unplugged
 .yarn/build-state.yarn/install-state.gz
 .pnp.*
+
+# Visual Studio / VS Code local state
+.vs/
+.vscode/
