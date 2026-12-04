@@ -1,9 +1,31 @@
-
 const express = require('express');
 const cors = require('cors');
+const dotenv = require('dotenv');
+const swaggerFs = require('node:fs');
+const swaggerPath = require('node:path');
+const swaggerUi = require('swagger-ui-express');
+const YAML = require('yaml');
 const crypto = require('crypto');
-const jwt = require('jsonwebtoken');
-require('dotenv').config({ path: '../.env' });
+dotenv.config({ path: '../.env' });
+
+
+const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
+
+const openapiDoc = YAML.parse(
+    fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8'),
+);
+app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
+
+app.use((req, res, next) => {
+    if (req.path === '/health' || req.path.startsWith('/docs')) {
+        return next();
+    }
+    if (req.get('x-api-key') !== SERVICE_API_KEY) {
+        return res.status(401).json({ error: 'Invalid or missing x-api-key.' });
+    }
+    next();
+});
+
 
 // Supports both CommonJS and ESM default export from backend/db.config.js
 const db = require('../db.config.js');

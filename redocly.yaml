@@ -1,0 +1,20 @@
+apis:
+  api-gateway@v1:
+    root: ./backend/api-gateway/openapi.yaml
+  user-service@v1:
+    root: ./backend/user-service/openapi.yaml
+  room-service@v1:
+    root: ./backend/room-service/openapi.yaml
+  ai-service@v1:
+    root: ./backend/ai-service/openapi.yaml
+  wiki-service@v1:
+    root: ./backend/wiki-service/openapi.yaml
+
+extends:
+  - recommended
+
+rules:
+  security-defined: off
+  operation-4xx-response: off
+  info-license-url: off
+  no-unused-components: warn
