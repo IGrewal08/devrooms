@@ -216,7 +216,11 @@ export async function deleteRoomMessage(roomId, messageId) {
     );
 }
 
-// --- AI Summary Route ---
+// --- AI Summary Routes ---
+
+export async function getRoomSummary(roomId) {
+    return apiFetch(`/rooms/${encodeURIComponent(roomId)}/summary`);
+}
 
 export async function summarizeRoom(roomId, roomName = '') {
     return apiFetch(`/rooms/${encodeURIComponent(roomId)}/summary`, {

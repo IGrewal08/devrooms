@@ -8,10 +8,9 @@ import jwt from 'jsonwebtoken';
 import { forward } from './forward.js';
 import { attachSocket, saveAndBroadcast } from './socket.js';
 
-dotenv.config({ path: '../.env' });
-
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
 const app = express();
 const PORT = process.env.GATEWAY_PORT || process.env.PORT || 4000;
@@ -28,6 +27,7 @@ const SERVICES = {
     users: process.env.USER_SERVICE_URL || process.env.user || 'http://localhost:4001',
     rooms: process.env.ROOM_SERVICE_URL || process.env.room || 'http://localhost:4002',
     ai: process.env.AI_SERVICE_URL || process.env.ai || 'http://localhost:4003',
+    wiki: process.env.WIKI_SERVICE_URL || 'http://localhost:4004',
 };
 
 // Paths that do not require JWT authentication
@@ -58,7 +58,15 @@ export async function callService(
     });
 
     const text = upstream.status === 204 ? '' : await upstream.text();
-    return { status: upstream.status, data: text ? JSON.parse(text) : null };
+    let data = null;
+    if (text) {
+        try {
+            data = JSON.parse(text);
+        } catch {
+            data = { message: text };
+        }
+    }
+    return { status: upstream.status, data };
 }
 
 // ---------- Health ----------
@@ -137,11 +145,25 @@ app.patch('/api/rooms/:id', (req, res) => {
     });
 });
 
-app.delete('/api/rooms/:id', (req, res) => {
-    forward(res, 'rooms', `/rooms/${encodeURIComponent(req.params.id)}`, {
-        method: 'DELETE',
-        userId: req.userId,
-    });
+app.delete('/api/rooms/:id', async (req, res) => {
+    const { id } = req.params;
+    try {
+        const { status, data } = await callService(
+            'rooms',
+            `/rooms/${encodeURIComponent(id)}`,
+            { method: 'DELETE', userId: req.userId },
+        );
+        if (status === 204) {
+            io.to(`room:${id}`).emit('room:deleted', { roomId: id });
+            io.in(`room:${id}`).socketsLeave(`room:${id}`);
+            return res.status(204).end();
+        }
+        res.status(status).json(data);
+    } catch {
+        res
+            .status(502)
+            .json({ error: 'The API Gateway could not reach the rooms service.' });
+    }
 });
 
 // --- Members ---
@@ -152,16 +174,24 @@ app.get('/api/rooms/:id/members', (req, res) => {
 });
 
 // Must come BEFORE /members/:memberId so "me" is not captured as :memberId
-app.delete('/api/rooms/:id/members/me', (req, res) => {
-    forward(
-        res,
-        'rooms',
-        `/rooms/${encodeURIComponent(req.params.id)}/members/me`,
-        {
-            method: 'DELETE',
-            userId: req.userId,
-        },
-    );
+app.delete('/api/rooms/:id/members/me', async (req, res) => {
+    const { id } = req.params;
+    try {
+        const { status, data } = await callService(
+            'rooms',
+            `/rooms/${encodeURIComponent(id)}/members/me`,
+            { method: 'DELETE', userId: req.userId },
+        );
+        if (status === 204) {
+            io.in(`user:${req.userId}`).socketsLeave(`room:${id}`);
+            return res.status(204).end();
+        }
+        res.status(status).json(data);
+    } catch {
+        res
+            .status(502)
+            .json({ error: 'The API Gateway could not reach the rooms service.' });
+    }
 });
 
 app.delete('/api/rooms/:id/members/:memberId', async (req, res) => {
@@ -205,7 +235,7 @@ app.post('/api/rooms/:id/messages', async (req, res) => {
         req.body?.body,
     );
     res
-        .status(result.ok ? 201 : 400)
+        .status(result.ok ? 201 : result.status || 400)
         .json(result.ok ? result.message : { error: result.error });
 });
 
@@ -282,12 +312,27 @@ app.get('/api/rooms/:id/summary', (req, res) => {
     });
 });
 
-app.post('/api/rooms/:id/summary', (req, res) => {
-    forward(res, 'ai', `/rooms/${encodeURIComponent(req.params.id)}/summary`, {
-        method: 'POST',
-        body: req.body,
-        userId: req.userId,
-    });
+app.post('/api/rooms/:id/summary', async (req, res) => {
+    const { id } = req.params;
+    try {
+        const { status, data } = await callService(
+            'ai',
+            `/rooms/${encodeURIComponent(id)}/summary`,
+            {
+                method: 'POST',
+                body: req.body,
+                userId: req.userId,
+            },
+        );
+        if (status === 200 && data) {
+            io.to(`room:${id}`).emit('room:summary', data);
+        }
+        res.status(status).json(data);
+    } catch {
+        res
+            .status(502)
+            .json({ error: 'The API Gateway could not reach the ai service.' });
+    }
 });
 
 // ---------- Other ----------

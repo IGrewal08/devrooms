@@ -1,0 +1,16 @@
+{
+  "name": "wiki-service",
+  "version": "1.0.0",
+  "description": "DevRooms internal external-API microservice for Wikipedia lookups",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "nodemon server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "nodemon": "^3.1.14"
+  }
+}

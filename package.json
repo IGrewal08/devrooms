@@ -4,9 +4,9 @@
   "description": "devrooms application",
   "type": "module",
   "scripts": {
-    "install-all": "npm install && npm install --prefix api-gateway && npm install --prefix user-service && npm install --prefix room-service && npm install --prefix ai-service",
-    "start": "concurrently -n rooms,ai,users,gateway -c blue,magenta,yellow,green \"npm start --prefix user-service\" \"npm start --prefix room-service\" \"npm start --prefix ai-service\" \"npm start --prefix api-gateway\"",
-    "seed": "node seed.js"
+    "install-all": "npm install && npm install --prefix backend && npm install --prefix backend/api-gateway && npm install --prefix backend/user-service && npm install --prefix backend/room-service && npm install --prefix backend/ai-service && npm install --prefix backend/wiki-service && npm install --prefix frontend",
+    "start": "concurrently -n users,rooms,wiki,ai,gateway -c yellow,blue,cyan,magenta,green \"npm start --prefix backend/user-service\" \"npm start --prefix backend/room-service\" \"npm start --prefix backend/wiki-service\" \"npm start --prefix backend/ai-service\" \"npm start --prefix backend/api-gateway\"",
+    "seed": "node backend/seed.js"
   },
   "dependencies": {
     "concurrently": "^10.0.7"

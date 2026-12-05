@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import './App.css';
 import MessageItem from './MessageItem';
 import ChatInputForm from './ChatInputForm';
 import { getRoomMessages, postRoomMessage } from './api';
+import { connectSocket } from './socket';
 
 /**
  * ChatArea (Center Column)
- * Displays the active room header, scrollable message stream (users + DevAgent),
+ * Displays the active room header, scrollable live message stream (users + DevAgent),
  * and the bottom ChatInputForm composer.
  */
 export default function ChatArea({
@@ -19,8 +20,12 @@ export default function ChatArea({
         roomId: null,
         items: [],
     });
+    const [typingState, setTypingState] = useState({
+        roomId: null,
+        users: [],
+    });
     const [inputText, setInputText] = useState('');
-    const [typingUsers] = useState([]);
+    const typingTimeoutRef = useRef(null);
 
     // Map user UUIDs to usernames so messages render readable sender names
     const usernameById = useMemo(() => {
@@ -39,7 +44,7 @@ export default function ChatArea({
         return map;
     }, [currentUser, roomMembers]);
 
-    // Fetch messages via api-gateway whenever the selected room changes
+    // Fetch initial messages via api-gateway whenever the selected room changes
     useEffect(() => {
         const roomId = currentRoom?.room_id;
         if (!roomId) return;
@@ -62,7 +67,93 @@ export default function ChatArea({
         };
     }, [currentRoom]);
 
-    // Derive visible message stream + latest DevAgent summary card (avoids sync setState in effect)
+    // Join the active room over Socket.IO and subscribe to live message/typing events
+    useEffect(() => {
+        const roomId = currentRoom?.room_id;
+        if (!roomId || !currentUser) return;
+
+        const socket = connectSocket();
+        if (!socket) return;
+
+        const joinActiveRoom = () => {
+            socket.emit('room:join', { roomId });
+        };
+
+        joinActiveRoom();
+        socket.on('connect', joinActiveRoom);
+
+        const handleIncomingMessage = (incoming) => {
+            if (!incoming || incoming.room_id !== roomId) return;
+            setRoomMessagesState((prev) => {
+                const currentItems = prev.roomId === roomId ? prev.items : [];
+                if (
+                    incoming.message_id &&
+                    currentItems.some((m) => m.message_id === incoming.message_id)
+                ) {
+                    return prev;
+                }
+                return { roomId, items: [...currentItems, incoming] };
+            });
+        };
+
+        const handleUpdatedMessage = (updated) => {
+            if (!updated || updated.room_id !== roomId) return;
+            setRoomMessagesState((prev) => {
+                if (prev.roomId !== roomId) return prev;
+                return {
+                    roomId,
+                    items: prev.items.map((m) =>
+                        m.message_id === updated.message_id ? { ...m, ...updated } : m,
+                    ),
+                };
+            });
+        };
+
+        const handleDeletedMessage = ({ roomId: evtRoomId, messageId }) => {
+            if (evtRoomId !== roomId) return;
+            setRoomMessagesState((prev) => {
+                if (prev.roomId !== roomId) return prev;
+                return {
+                    roomId,
+                    items: prev.items.filter((m) => m.message_id !== messageId),
+                };
+            });
+        };
+
+        const handleTyping = ({ roomId: evtRoomId, username, isTyping }) => {
+            if (evtRoomId !== roomId || !username) return;
+            setTypingState((prev) => {
+                const list = prev.roomId === roomId ? prev.users : [];
+                if (isTyping) {
+                    return list.includes(username)
+                        ? prev
+                        : { roomId, users: [...list, username] };
+                }
+                return { roomId, users: list.filter((u) => u !== username) };
+            });
+        };
+
+        socket.on('chat:message', handleIncomingMessage);
+        socket.on('chat:message:updated', handleUpdatedMessage);
+        socket.on('chat:message:deleted', handleDeletedMessage);
+        socket.on('chat:typing', handleTyping);
+
+        return () => {
+            socket.off('connect', joinActiveRoom);
+            socket.off('chat:message', handleIncomingMessage);
+            socket.off('chat:message:updated', handleUpdatedMessage);
+            socket.off('chat:message:deleted', handleDeletedMessage);
+            socket.off('chat:typing', handleTyping);
+            socket.emit('room:leave', { roomId });
+        };
+    }, [currentRoom, currentUser]);
+
+    const typingUsers =
+        currentRoom?.room_id && typingState.roomId === currentRoom.room_id
+            ? typingState.users
+            : [];
+
+    // Derive visible message stream + latest DevAgent summary card
     const messages = useMemo(() => {
         const roomId = currentRoom?.room_id;
         if (!roomId) return [];
@@ -95,23 +186,57 @@ export default function ChatArea({
         return baseMessages;
     }, [currentRoom, roomMessagesState, latestSummary]);
 
-    // Post a new message to the active room via api-gateway (JWT supplies identity)
+    const handleInputChange = (nextVal) => {
+        setInputText(nextVal);
+        const roomId = currentRoom?.room_id;
+        const socket = connectSocket();
+        if (!roomId || !socket?.connected) return;
+
+        socket.emit('chat:typing', { roomId, isTyping: Boolean(nextVal.trim()) });
+        clearTimeout(typingTimeoutRef.current);
+        typingTimeoutRef.current = setTimeout(() => {
+            socket.emit('chat:typing', { roomId, isTyping: false });
+        }, 1500);
+    };
+
+    // Send via WebSocket when connected (falls back to REST API if offline)
     const handleMessageInput = async (e) => {
         e.preventDefault();
-        if (!inputText.trim() || !currentRoom?.room_id) return;
+        const trimmed = inputText.trim();
+        if (!trimmed || !currentRoom?.room_id) return;
 
         const roomId = currentRoom.room_id;
-        try {
-            const savedMessage = await postRoomMessage(roomId, inputText.trim());
+        const socket = connectSocket();
 
+        if (socket?.connected) {
+            socket.emit('chat:typing', { roomId, isTyping: false });
+            socket.emit('chat:send', { roomId, body: trimmed }, (ack) => {
+                if (ack?.ok && ack.message) {
+                    setRoomMessagesState((prev) => {
+                        const currentItems = prev.roomId === roomId ? prev.items : [];
+                        if (currentItems.some((m) => m.message_id === ack.message.message_id)) {
+                            return prev;
+                        }
+                        return { roomId, items: [...currentItems, ack.message] };
+                    });
+                    setInputText('');
+                } else {
+                    console.error('Socket send error:', ack?.error);
+                }
+            });
+            return;
+        }
+
+        try {
+            const savedMessage = await postRoomMessage(roomId, trimmed);
             if (savedMessage) {
-                setRoomMessagesState((prev) => ({
-                    roomId,
-                    items:
-                        prev.roomId === roomId
-                            ? [...prev.items, savedMessage]
-                            : [savedMessage],
-                }));
+                setRoomMessagesState((prev) => {
+                    const currentItems = prev.roomId === roomId ? prev.items : [];
+                    if (currentItems.some((m) => m.message_id === savedMessage.message_id)) {
+                        return prev;
+                    }
+                    return { roomId, items: [...currentItems, savedMessage] };
+                });
                 setInputText('');
             }
         } catch (err) {
@@ -174,7 +299,7 @@ export default function ChatArea({
 
                 <ChatInputForm
                     value={inputText}
-                    onChange={setInputText}
+                    onChange={handleInputChange}
                     onSubmit={handleMessageInput}
                     disabled={!currentRoom}
                     roomName={currentRoom ? currentRoom.title : ''}
