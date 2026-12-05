@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import './App.css';
 import MessageItem from './MessageItem';
 import ChatInputForm from './ChatInputForm';
-import { getRoomMessages, postRoomMessage } from './api';
+import { socket } from './socket';
+
+const API_URL = import.meta.env.VITE_GATEWAY_URL || 'http://localhost:4000';
 
 /**
  * ChatArea (Center Column)
@@ -119,70 +121,143 @@ export default function ChatArea({
         } catch (err) {
             console.error('Error posting message:', err);
         }
+      } catch (err) {
+        console.error('Failed to fetch messages:', err);
+      }
+    }
+    fetchMessages();
+    return () => {
+      ignore = true;
     };
+  }, [roomId]);
 
-    return (
-        <main id="container" className="dr-chat-column">
-            {/* Top room bar */}
-            <div id="roomHeader" className="dr-room-header">
-                <div className="dr-room-header-left">
-                    <span className="dr-room-header-icon">&lt;/&gt;</span>
-                    <div>
-                        <h1 className="dr-room-title">
-                            {currentRoom ? currentRoom.title : 'Select a Room'}
-                        </h1>
-                        <p className="dr-room-subtitle">
-                            {currentRoom?.description || 'Room chat and AI summaries'}
-                        </p>
-                    </div>
-                </div>
-                <div className="dr-room-header-actions">
-                    <button type="button" className="dr-icon-btn" title="Pinned items">
-                        &#128204;
-                    </button>
-                    <button type="button" className="dr-icon-btn" title="Notifications">
-                        &#128276;
-                    </button>
-                    <button type="button" className="dr-icon-btn" title="Room options">
-                        &bull;&bull;&bull;
-                    </button>
-                </div>
-            </div>
+  // listen for live message events in this room
+  useEffect(() => {
+    function onNewMessage(msg) {
+      if (msg.room_id === roomId) {
+        setMessages((prev) => [...prev, msg]);
+      }
+    }
 
-            {/* Scrollable message stream + fixed bottom composer */}
-            <div id="chatContentBox" className="dr-chat-content-box">
-                <div id="chatLogBox" className="dr-chat-log-box">
-                    <ul className="dr-message-list">
-                        {messages.length > 0 ? (
-                            messages.map((message, index) => {
-                                const resolvedName =
-                                    message.senderName ||
-                                    message.username ||
-                                    usernameById[message.poster_id] ||
-                                    message.poster_id;
+    function onUpdatedMessage(msg) {
+      if (msg.room_id !== roomId) {
+        return;
+      }
+      setMessages((prev) => {
+        prev.map((m) => (m.message_id === msg.message_id ? msg : m));
+      });
+    }
 
-                                return (
-                                    <MessageItem
-                                        key={message.message_id || message.id || index}
-                                        message={{ ...message, senderName: resolvedName }}
-                                    />
-                                );
-                            })
-                        ) : (
-                            <p className="no-messages dr-empty-state">No messages yet!</p>
-                        )}
-                    </ul>
-                </div>
+    function onDeletedMessage({ roomId: deletedRoomId, messageId }) {
+      if (deletedRoomId !== roomId) {
+        return;
+      }
+      setMessages((prev) => prev.filter((m) => m.message_id !== messageId));
+    }
 
-                <ChatInputForm
-                    value={inputText}
-                    onChange={setInputText}
-                    onSubmit={handleMessageInput}
-                    disabled={!currentRoom}
-                    roomName={currentRoom ? currentRoom.title : ''}
-                    typingUsers={typingUsers}
+    socket.on('chat:message', onNewMessage);
+    socket.on('chat:message:updated', onUpdatedMessage);
+    socket.on('chat:message:deleted', onDeletedMessage);
+
+    return () => {
+      socket.off('chat:message', onNewMessage);
+      socket.off('chat:message:updated', onUpdatedMessage);
+      socket.off('chat:message:deleted', onDeletedMessage);
+    };
+  }, [roomId]);
+
+  // Send through the socket. The sender receives their own message through the broadcast.
+  const handleMessageInput = async (e) => {
+    e.preventDefault();
+    if (!inputText.trim() || !currentRoom) return;
+
+    socket.emit('chat:send', { roomId, body: inputText.trim() }, (res) => {
+      if (res.ok) {
+        setInputText('');
+      } else {
+        console.error('Failed to send message', res.error);
+      }
+    });
+  };
+
+  return (
+    <main
+      id="container"
+      className="dr-chat-column"
+    >
+      {/* Figma top room bar with title, subtitle, and utility action icons */}
+      <div
+        id="roomHeader"
+        className="dr-room-header"
+      >
+        <div className="dr-room-header-left">
+          <span className="dr-room-header-icon">&lt;/&gt;</span>
+          <div>
+            <h1 className="dr-room-title">
+              {currentRoom ? currentRoom.title : 'Select a Room'}
+            </h1>
+            <p className="dr-room-subtitle">
+              {currentRoom?.description || 'Room chat, summaries and diagrams'}
+            </p>
+          </div>
+        </div>
+        <div className="dr-room-header-actions">
+          <button
+            type="button"
+            className="dr-icon-btn"
+            title="Pinned items"
+          >
+            📌
+          </button>
+          <button
+            type="button"
+            className="dr-icon-btn"
+            title="Notifications"
+          >
+            🔔
+          </button>
+          <button
+            type="button"
+            className="dr-icon-btn"
+            title="Room options"
+          >
+            •••
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable message stream + fixed bottom composer */}
+      <div
+        id="chatContentBox"
+        className="dr-chat-content-box"
+      >
+        <div
+          id="chatLogBox"
+          className="dr-chat-log-box"
+        >
+          <ul className="dr-message-list">
+            {messages.length > 0 ? (
+              messages.map((message, index) => (
+                <MessageItem
+                  key={message.message_id}
+                  message={message}
                 />
-            </div>
-        </main>
-    );
+              ))
+            ) : (
+              <p className="no-messages dr-empty-state">No messages yet!</p>
+            )}
+          </ul>
+        </div>
+
+        <ChatInputForm
+          value={inputText}
+          onChange={setInputText}
+          onSubmit={handleMessageInput}
+          disabled={!currentRoom}
+          roomName={currentRoom ? currentRoom.title : ''}
+          typingUsers={typingUsers}
+        />
+      </div>
+    </main>
+  );
 }
