@@ -5,26 +5,12 @@ import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { createDbPool } from '../db.config';
+import { createDbPool } from '../db.config.js';
 import swaggerUi from 'swagger-ui-express';
 import YAML from 'yaml';
+import fs from 'node:fs';
 
 const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
-
-const openapiDoc = YAML.parse(
-  fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8'),
-);
-app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
-
-app.use((req, res, next) => {
-  if (req.path === '/health' || req.path.startsWith('/docs')) {
-    return next();
-  }
-  if (req.get('x-api-key') !== SERVICE_API_KEY) {
-    return res.status(401).json({ error: 'Invalid or missing x-api-key.' });
-  }
-  next();
-});
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -39,6 +25,23 @@ const pool = createDbPool({
 
 app.use(cors());
 app.use(express.json());
+
+const openapiDoc = YAML.parse(
+  fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8'),
+);
+app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
+
+/**
+app.use((req, res, next) => {
+  if (req.path === '/health' || req.path.startsWith('/docs')) {
+    return next();
+  }
+  if (req.get('x-api-key') !== SERVICE_API_KEY) {
+    return res.status(401).json({ error: 'Invalid or missing x-api-key.' });
+  }
+  next();
+});
+*/
 
 // Validate type userId is a UUID
 const UUID_RE =
@@ -97,6 +100,19 @@ function signToken(user) {
   );
 }
 
+/**
+ * authorization for internal routes
+ */
+function requireInternalAuth(req, res, next) {
+  const key = SERVICE_API_KEY;
+  const providedKey = req.get('x-api-key');
+
+  if (!key || providedKey !== key) {
+    return res.status(401).json({ error: 'Unauthorized internal request ' });
+  }
+  return next();
+}
+
 app.get('/health', (req, res) => {
   return res.status(200).json({
     service: 'user-service',
@@ -111,53 +127,25 @@ app.get('/health', (req, res) => {
  */
 app.get('/auth/register', async (req, res, next) => {
   try {
-    const { username, email, password, role = 'member' } = req.body || {};
-    const schema = await getUserSchema();
+    const { username, password } = req.body || {};
 
-    if (!username || !password || (schema.hasEmail && !email)) {
+    if (!username || !password) {
       return res.status(400).json({
-        error: schema.hasEmail
-          ? 'username, email, and password are required.'
-          : 'username and password are required.',
+        error: 'username and password are required.',
       });
     }
 
     const trimmedUsername = username.trim();
     const passwordHash = hashPassword(password);
 
-    const insertCols = ['username'];
-    const values = [trimmedUsername];
+    const result = await pool.query(
+      `INSERT INTO users (username, password)
+       VALUES ($1, $2)
+       RETURNING id, username, created_at`,
+      [trimmedUsername, passwordHash],
+    );
 
-    if (schema.hasEmail) {
-      insertCols.push('email');
-      values.push(email.trim().toLowerCase());
-    }
-    if (schema.pwCol) {
-      insertCols.push(schema.pwCol);
-      values.push(passwordHash);
-    }
-    if (schema.hasRole) {
-      insertCols.push('role');
-      values.push(role);
-    }
-
-    const placeholders = values.map((_, idx) => `$${idx + 1}`).join(', ');
-    const returningCols = [
-      schema.idCol,
-      'username',
-      ...(schema.hasEmail ? ['email'] : []),
-      ...(schema.hasRole ? ['role'] : []),
-      ...(schema.hasCreatedAt ? ['created_at'] : []),
-    ].join(', ');
-
-    const insertQuery = `
-            INSERT INTO users (${insertCols.join(', ')})
-            VALUES (${placeholders})
-            RETURNING ${returningCols}
-        `;
-
-    const result = await pool.query(insertQuery, values);
-    const newUser = formatSafeUser(result.rows[0], schema.idCol);
+    const newUser = result.rows[0];
     const token = signToken(newUser);
 
     return res.status(201).json({
@@ -184,51 +172,37 @@ app.get('/auth/register', async (req, res, next) => {
  */
 app.post('/auth/login', async (req, res, next) => {
   try {
-    const { email, username, password } = req.body || {};
-    const schema = await getUserSchema();
+    const { username, password } = req.body || {};
 
-    if ((!email && !username) || (schema.pwCol && !password)) {
+    if (!username || !password) {
       return res.status(400).json({
-        error: 'username (or email) and password are required.',
+        error: 'username and password are required.',
       });
     }
 
-    const useEmail = Boolean(email && schema.hasEmail);
-    const lookupValue = useEmail
-      ? email.trim().toLowerCase()
-      : (username || email).trim();
-    const lookupColumn = useEmail ? 'email' : 'username';
+    const result = await pool.query(
+      `SELECT id, username, password, created_at
+       FROM users
+       WHERE username = $1
+       LIMIT 1`,
+      [username.trim()],
+    );
 
-    const selectCols = [
-      schema.idCol,
-      'username',
-      ...(schema.hasEmail ? ['email'] : []),
-      ...(schema.pwCol ? [schema.pwCol] : []),
-      ...(schema.hasRole ? ['role'] : []),
-      ...(schema.hasCreatedAt ? ['created_at'] : []),
-    ].join(', ');
-
-    const query = `
-            SELECT ${selectCols}
-            FROM users
-            WHERE ${lookupColumn} = $1
-            LIMIT 1
-        `;
-
-    const result = await pool.query(query, [lookupValue]);
     if (result.rows.length === 0) {
       return res.status(401).json({ error: 'Invalid credentials.' });
     }
 
     const userRecord = result.rows[0];
-    if (schema.pwCol) {
-      const isValid = verifyPassword(password, userRecord[schema.pwCol]);
-      if (!isValid) {
-        return res.status(401).json({ error: 'Invalid credentials.' });
-      }
+    const isValidPass = verifyPassword(password, userRecord.password);
+    if (!isValidPass) {
+      return res.status(401).json({ error: 'Invalid credentials.' });
     }
 
-    const safeUser = formatSafeUser(userRecord, schema.idCol);
+    const safeUser = {
+      id: userRecord.id,
+      username: userRecord.username,
+      created_at: userRecord.created_at,
+    };
     const token = signToken(safeUser);
 
     return res.status(200).json({
@@ -238,7 +212,8 @@ app.post('/auth/login', async (req, res, next) => {
     });
   } catch (err) {
     console.error('[loginUser] Error:', err);
-    err.exposeMessage = 'Internal server error during login.';
+    err.exposeMessage =
+      'Internal server error during login. Ensure Postgres Database is running.';
     return next(err);
   }
 });

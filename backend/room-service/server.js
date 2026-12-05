@@ -111,7 +111,7 @@ function requireOwner(req, res, next) {
  * authorization for internal routes
  */
 function requireInternalAuth(req, res, next) {
-  const key = process.env.SERVICE_API_KEY;
+  const key = SERVICE_API_KEY;
   const providedKey = req.get('x-api-key');
 
   if (!key || providedKey !== key) {
@@ -308,10 +308,10 @@ app.get(
       const uniqueUserIds = [...new Set(memberRows.map((row) => row.user_id))];
       const queryParams = new URLSearchParams({ ids: uniqueUserIds.join(',') });
       const userResults = await fetch(
-        `${process.env.USER_SERVICE}/internal/users?${queryParams.toString()}`,
+        `${process.env.USER_SERVICE_URL}/internal/users?${queryParams.toString()}`,
         {
           headers: {
-            'x-api-key': `${process.env.SERVICE_API_KEY}`,
+            'x-api-key': `${SERVICE_API_KEY}`,
           },
         },
       );

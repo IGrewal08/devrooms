@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import './App.css';
 import MessageItem from './MessageItem';
 import ChatInputForm from './ChatInputForm';
@@ -12,93 +12,97 @@ const API_URL = import.meta.env.VITE_GATEWAY_URL || 'http://localhost:4000';
  * and the bottom ChatInputForm composer.
  */
 export default function ChatArea({
-    currentRoom,
-    currentUser,
-    roomMembers = [],
-    latestSummary,
+  currentRoom,
+  currentUser,
+  roomMembers = [],
+  latestSummary,
 }) {
-    const [roomMessagesState, setRoomMessagesState] = useState({
-        roomId: null,
-        items: [],
-    });
-    const [inputText, setInputText] = useState('');
-    const [typingUsers] = useState([]);
+  const [roomMessagesState, setRoomMessagesState] = useState({
+    roomId: null,
+    items: [],
+  });
+  const [inputText, setInputText] = useState('');
+  const [typingUsers] = useState([]);
 
-    // Map user UUIDs to usernames so messages render readable sender names
-    const usernameById = useMemo(() => {
-        const map = {};
-        if (currentUser) {
-            const myId = currentUser.user_id || currentUser.id;
-            if (myId && currentUser.username) {
-                map[myId] = currentUser.username;
-            }
+  // TODO
+  let roomId = null;
+
+  // Map user UUIDs to usernames so messages render readable sender names
+  const usernameById = useMemo(() => {
+    const map = {};
+    if (currentUser) {
+      const myId = currentUser.user_id || currentUser.id;
+      if (myId && currentUser.username) {
+        map[myId] = currentUser.username;
+      }
+    }
+    for (const member of roomMembers) {
+      const id = member.user_id || member.id;
+      const name = member.username || member.name;
+      if (id && name) map[id] = name;
+    }
+    return map;
+  }, [currentUser, roomMembers]);
+
+  // Fetch messages via api-gateway whenever the selected room changes
+  useEffect(() => {
+    const roomId = currentRoom?.room_id;
+    if (!roomId) return;
+    let cancelled = false;
+
+    async function fetchMessages() {
+      try {
+        const roomMessages = await getRoomMessages(roomId);
+        if (!cancelled) {
+          setRoomMessagesState({ roomId, items: roomMessages });
         }
-        for (const member of roomMembers) {
-            const id = member.user_id || member.id;
-            const name = member.username || member.name;
-            if (id && name) map[id] = name;
-        }
-        return map;
-    }, [currentUser, roomMembers]);
+      } catch (err) {
+        console.error('Failed to fetch messages:', err);
+      }
+    }
 
-    // Fetch messages via api-gateway whenever the selected room changes
-    useEffect(() => {
-        const roomId = currentRoom?.room_id;
-        if (!roomId) return;
-        let cancelled = false;
+    fetchMessages();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentRoom]);
 
-        async function fetchMessages() {
-            try {
-                const roomMessages = await getRoomMessages(roomId);
-                if (!cancelled) {
-                    setRoomMessagesState({ roomId, items: roomMessages });
-                }
-            } catch (err) {
-                console.error('Failed to fetch messages:', err);
-            }
-        }
+  // Derive visible message stream + latest DevAgent summary card (avoids sync setState in effect)
+  const messages = useMemo(() => {
+    const roomId = currentRoom?.room_id;
+    if (!roomId) return [];
 
-        fetchMessages();
-        return () => {
-            cancelled = true;
-        };
-    }, [currentRoom]);
+    const baseMessages =
+      roomMessagesState.roomId === roomId ? roomMessagesState.items : [];
 
-    // Derive visible message stream + latest DevAgent summary card (avoids sync setState in effect)
-    const messages = useMemo(() => {
-        const roomId = currentRoom?.room_id;
-        if (!roomId) return [];
+    if (
+      latestSummary &&
+      (!latestSummary.roomId || latestSummary.roomId === roomId)
+    ) {
+      const agentMessage = {
+        id: `agent-summary-${latestSummary.generatedAt || roomId}`,
+        senderName: 'DevAgent',
+        isAgent: true,
+        content: latestSummary.summary || 'Here is your room summary:',
+        created_at: latestSummary.generatedAt || '',
+        summary: {
+          title: latestSummary.title || 'Room summary',
+          roomName: latestSummary.roomName || currentRoom.title || 'Room',
+          dateLabel: latestSummary.dateLabel || 'Today',
+          points: latestSummary.points || [],
+          definitions: latestSummary.definitions || [],
+          toolsUsed: latestSummary.toolsUsed || [],
+          aiGenerated: latestSummary.aiGenerated !== false,
+          footerNote: latestSummary.footerNote,
+        },
+      };
+      return [...baseMessages, agentMessage];
+    }
 
-        const baseMessages =
-            roomMessagesState.roomId === roomId ? roomMessagesState.items : [];
+    return baseMessages;
+  }, [currentRoom, roomMessagesState, latestSummary]);
 
-        if (
-            latestSummary &&
-            (!latestSummary.roomId || latestSummary.roomId === roomId)
-        ) {
-            const agentMessage = {
-                id: `agent-summary-${latestSummary.generatedAt || roomId}`,
-                senderName: 'DevAgent',
-                isAgent: true,
-                content: latestSummary.summary || 'Here is your room summary:',
-                created_at: latestSummary.generatedAt || '',
-                summary: {
-                    title: latestSummary.title || 'Room summary',
-                    roomName: latestSummary.roomName || currentRoom.title || 'Room',
-                    dateLabel: latestSummary.dateLabel || 'Today',
-                    points: latestSummary.points || [],
-                    definitions: latestSummary.definitions || [],
-                    toolsUsed: latestSummary.toolsUsed || [],
-                    aiGenerated: latestSummary.aiGenerated !== false,
-                    footerNote: latestSummary.footerNote,
-                },
-            };
-            return [...baseMessages, agentMessage];
-        }
-
-        return baseMessages;
-    }, [currentRoom, roomMessagesState, latestSummary]);
-
+  /**
     // Post a new message to the active room via api-gateway (JWT supplies identity)
     const handleMessageInput = async (e) => {
         e.preventDefault();
@@ -121,15 +125,8 @@ export default function ChatArea({
         } catch (err) {
             console.error('Error posting message:', err);
         }
-      } catch (err) {
-        console.error('Failed to fetch messages:', err);
       }
-    }
-    fetchMessages();
-    return () => {
-      ignore = true;
-    };
-  }, [roomId]);
+    */
 
   // listen for live message events in this room
   useEffect(() => {
