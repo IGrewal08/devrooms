@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import dotenv from 'dotenv';
+import dotenv from 'dotenv/config';
 import http from 'node:http';
 import express from 'express';
 import cors from 'cors';
@@ -13,13 +13,23 @@ import YAML from 'yaml';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const app = express();
-const PORT = process.env.GATEWAY_PORT || process.env.PORT || 4000;
+// Load .env values
+const PORT = process.env.GATEWAY_PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'secret';
+const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
 
+const SERVICES = {
+  users: process.env.USER_SERVICE_URL || 'http://localhost:4001',
+  rooms: process.env.ROOM_SERVICE_URL || 'http://localhost:4002',
+  ai: process.env.AI_SERVICE_URL || 'http://localhost:4003',
+  wiki: process.env.WIKI_SERVICE_URL || 'http://localhost:4004',
+};
+
+// create express server
+const app = express();
 app.use(express.static(path.join(__dirname, 'public')));
-app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' }));
+app.use(cors({ origin: CLIENT_ORIGIN }));
 app.use(express.json({ limit: '10kb' }));
 
 // Swagger UI at /docs (public)
@@ -30,15 +40,6 @@ app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
 
 const server = http.createServer(app);
 const io = attachSocket(server);
-
-const SERVICES = {
-  users:
-    process.env.USER_SERVICE_URL || process.env.user || 'http://localhost:4001',
-  rooms:
-    process.env.ROOM_SERVICE_URL || process.env.room || 'http://localhost:4002',
-  ai: process.env.AI_SERVICE_URL || process.env.ai || 'http://localhost:4003',
-  wiki: process.env.WIKI_SERVICE_URL || 'http://localhost:4004',
-};
 
 // Paths that do not require JWT authentication
 const PUBLIC_PATHS = new Set(['/api/auth/register', '/api/auth/login']);
@@ -52,13 +53,13 @@ const qs = (req) =>
 // ---------- Callback: for socket handlers & forward.js to call upstream services ----------
 export async function callService(
   serviceName,
-  servicePath,
+  path,
   { method = 'GET', body, userId } = {},
 ) {
   const headers = { 'Content-Type': 'application/json' };
   if (userId) headers['x-user-id'] = userId;
-  if (process.env.SERVICE_API_KEY) {
-    headers['x-api-key'] = process.env.SERVICE_API_KEY;
+  if (SERVICE_API_KEY) {
+    headers['x-api-key'] = SERVICE_API_KEY;
   }
 
   const upstream = await fetch(`${SERVICES[serviceName]}${path}`, {
@@ -83,42 +84,6 @@ export async function callService(
   return { status: upstream.status, data };
 }
 
-// ---------- Health ----------
-app.get('/api/health', async (req, res) => {
-  const results = {};
-
-  for (const [name, url] of Object.entries(SERVICES)) {
-    try {
-      const response = await fetch(`${url}/health`);
-      results[name] = response.ok ? 'up' : 'down';
-    } catch {
-      results[name] = 'down';
-    }
-  }
-  const allUp = Object.values(results).every((s) => s === 'up');
-  res.status(allUp ? 200 : 503).json({ gateway: 'up', services: results });
-});
-
-// ---------- JWT ----------
-app.use('/api', (req, res, next) => {
-  const reqPath = req.originalUrl.split('?')[0];
-  if (PUBLIC_PATHS.has(reqPath)) return next();
-
-  const header = req.get('authorization') ?? '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-  if (!token) return res.status(401).json({ error: 'Missing token' });
-
-  try {
-    const payload = jwt.verify(token, JWT_SECRET, {
-      algorithms: ['HS256'],
-    });
-    req.userId = payload.sub || payload.id;
-    next();
-  } catch {
-    res.status(401).json({ error: 'Invalid or expired token' });
-  }
-});
-
 // ---------- Helper: forward a request to a service ----------
 async function forward(res, serviceName, path, options = {}) {
   try {
@@ -126,7 +91,11 @@ async function forward(res, serviceName, path, options = {}) {
     if (status === 204) {
       return res.status(204).end();
     }
+    return res.status(status).json(data);
   } catch {
+    console.error(
+      `[gateway] Error forwarding to ${serviceName}${path} service.`,
+    );
     return res.status(502).json({
       error: `The API Gateway could not reach the ${serviceName} service.`,
     });
@@ -135,7 +104,8 @@ async function forward(res, serviceName, path, options = {}) {
 
 function attachSocket(httpServer) {
   const io = new Server(httpServer, {
-    cors: { origin: process.env.CLIENT_ORIGIN },
+    cors: { origin: CLIENT_ORIGIN },
+    credentials: true,
   });
 
   // ensure same JWT check as REST but for WebSockets
@@ -224,6 +194,42 @@ async function saveAndBroadcast(io, roomId, userId, body) {
     return { ok: false, error: 'Failed to send message' };
   }
 }
+
+// ---------- JWT ----------
+app.use('/api', (req, res, next) => {
+  const reqPath = req.originalUrl.split('?')[0];
+  if (PUBLIC_PATHS.has(reqPath)) return next();
+
+  const header = req.get('authorization') ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  if (!token) return res.status(401).json({ error: 'Missing token' });
+
+  try {
+    const payload = jwt.verify(token, JWT_SECRET, {
+      algorithms: ['HS256'],
+    });
+    req.userId = payload.sub || payload.id;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired token' });
+  }
+});
+
+// ---------- Health ----------
+app.get('/api/health', async (req, res) => {
+  const results = {};
+
+  for (const [name, url] of Object.entries(SERVICES)) {
+    try {
+      const response = await fetch(`${url}/health`);
+      results[name] = response.ok ? 'up' : 'down';
+    } catch {
+      results[name] = 'down';
+    }
+  }
+  const allUp = Object.values(results).every((s) => s === 'up');
+  res.status(allUp ? 200 : 503).json({ gateway: 'up', services: results });
+});
 
 // ---------- User ----------
 app.get('/api/auth/me', async (req, res) => {

@@ -12,12 +12,31 @@ import {
   logout,
   register,
 } from './api';
+import { socket } from './socket';
 
 function App() {
+  const [currentRoom, setCurrentRoom] = useState(null);
+  const [rooms, setRooms] = useState([]);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [roomMembers, setRoomMembers] = useState([]);
+  const [latestSummary, setLatestSummary] = useState(null);
+
+  const [showAuthModal, setShowAuthModal] = useState(() => !getToken());
+  const [authMode, setAuthMode] = useState('login');
+  const [authForm, setAuthForm] = useState({
+    username: '',
+    email: '',
+    password: '',
+  });
+  const [authError, setAuthError] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+
   // Create socket connection on application load
   useEffect(
     () => {
       // TODO ensure user is logged in
+      //if (!userLogin) return;
+
       socket.connect();
 
       // If the connection drops, rejoin the current room
@@ -34,6 +53,7 @@ function App() {
         }
       });
 
+      // disconnect on unmount
       return () => {
         socket.off('connect');
         socket.off('room:removed');
@@ -49,7 +69,7 @@ function App() {
   useEffect(() => {
     async function fetchRooms() {
       try {
-        const response = await fetch('http://localhost:3000/api/rooms');
+        const response = await fetch('http://localhost:4000/api/rooms');
         const result = await response.json();
 
         if (result.data && result.data.length > 0) {
@@ -62,22 +82,6 @@ function App() {
     }
     fetchRooms();
   }, []);
-
-  const [currentRoom, setCurrentRoom] = useState(null);
-  const [rooms, setRooms] = useState([]);
-  const [currentUser, setCurrentUser] = useState(null);
-  const [roomMembers, setRoomMembers] = useState([]);
-  const [latestSummary, setLatestSummary] = useState(null);
-
-  const [showAuthModal, setShowAuthModal] = useState(() => !getToken());
-  const [authMode, setAuthMode] = useState('login');
-  const [authForm, setAuthForm] = useState({
-    username: '',
-    email: '',
-    password: '',
-  });
-  const [authError, setAuthError] = useState('');
-  const [authBusy, setAuthBusy] = useState(false);
 
   // Event-driven workspace reload (used after login, register, or invite join)
   const reloadWorkspace = useCallback(async () => {

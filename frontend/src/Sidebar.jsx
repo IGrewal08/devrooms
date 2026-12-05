@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import UserProfileFooter from './UserProfileFooter';
 import { createRoom, joinRoomWithInvite } from './api';
 
@@ -19,10 +19,13 @@ export default function Sidebar({
   const [projects] = useState([]);
   const [newRoomName, setNewRoomName] = useState('');
 
+  //TODO
+  let initialRooms = [];
+
   useEffect(() => {
     async function fetchSideData() {
       try {
-        const roomResponse = await fetch('http://localhost:3000/api/rooms');
+        const roomResponse = await fetch('http://localhost:4000/api/rooms');
         const roomResult = await roomResponse.json();
 
         if (roomResult.data) {
@@ -48,7 +51,7 @@ export default function Sidebar({
     if (!newRoomName.trim()) return;
 
     try {
-      const response = await fetch('http://localhost:3000/api/rooms', {
+      const response = await fetch('http://localhost:4000/api/rooms', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
