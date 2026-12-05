@@ -16,5 +16,8 @@
     "nodemon": "^3.1.14",
     "pg": "^8.23.1",
     "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "eslint": "^10.16.0"
   }
 }

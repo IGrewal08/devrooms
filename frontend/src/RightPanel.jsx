@@ -1,84 +1,134 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import './App.css';
 import RoomMembersList from './RoomMembersList';
 import QuickToolsPanel from './QuickToolsPanel';
+import { createRoomInvite, getRoomMembers, summarizeRoom } from './api';
 
 /**
  * RightPanel (Right Column)
  * Shows room context search, active users in the room, DevAgent status,
- * current room summary, and quick agentic tools.
+ * current room summary, and quick summarize tool.
  */
-export default function RightPanel({ currentRoom }) {
-  const [activeUsers, setActiveUsers] = useState([
-    { id: 1, name: 'test_user_one' },
-  ]);
-  const [agentInfo, setAgentInfo] = useState({
-    name: 'DevRooms Assistant',
-    info: 'Helps analyze code, coordinate sprints, and provide context for this room.',
-  });
-  const [searchQuery, setSearchQuery] = useState('');
+export default function RightPanel({
+    currentRoom,
+    onMembersLoaded,
+    onSummaryGenerated,
+}) {
+    const [membersState, setMembersState] = useState({
+        roomId: null,
+        list: [],
+    });
+    const [currentSummary, setCurrentSummary] = useState(
+        'Click "Summarize room" to generate an AI summary with Wikipedia tech definitions.',
+    );
+    const [isSummarizing, setIsSummarizing] = useState(false);
+    const [searchQuery, setSearchQuery] = useState('');
 
-  // fetch active users list and agent information
-  useEffect(() => {
-    // TODO list of active user (websocket implementation)
-    // TODO db for agents
-  }, [currentRoom]);
+    // Fetch room members via api-gateway when active room changes
+    useEffect(() => {
+        const roomId = currentRoom?.room_id;
+        if (!roomId) return;
+        let cancelled = false;
 
-  // Filter active users when typing in the "Search room context" box
-  const filteredUsers = activeUsers.filter((user) => {
-    const label =
-      typeof user === 'string' ? user : user.name || user.username || '';
-    return label.toLowerCase().includes(searchQuery.toLowerCase());
-  });
-
-  // Placeholder handlers ready for Sprint 2 Groq AI service (port 4003)
-  const handleSummarizeRoom = () => {
-    console.log('Trigger AI summary for room:', currentRoom?.room_id);
-  };
-
-  const handleCreateMermaid = () => {
-    console.log('Trigger AI Mermaid diagram for room:', currentRoom?.room_id);
-  };
-
-  return (
-    <aside
-      id="panel"
-      className="dr-right-panel"
-    >
-      {/* Panel header matching Figma: Room context */}
-      <div className="dr-right-header">
-        <h2 className="dr-right-title">Room context</h2>
-      </div>
-
-      {/* Room context search input */}
-      <div className="dr-search-box">
-        <input
-          type="text"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search room context"
-          className="dr-search-input"
-        />
-        <span className="dr-search-kbd">⌘K</span>
-      </div>
-
-      {/* IN THIS ROOM active members list */}
-      <RoomMembersList
-        members={filteredUsers}
-        onInvite={() => {
-          console.log('Invite clicked for room:', currentRoom?.room_id);
-        }}
-      />
-
-      {/* YOUR ROOM AGENT + QUICK TOOLS */}
-      <QuickToolsPanel
-        agentStatus={agentInfo ? 'Ready to collaborate' : 'Unavailable'}
-        currentSummary={
-          agentInfo ? agentInfo.info : 'No Agent information available.'
+        async function fetchMembers() {
+            try {
+                const members = await getRoomMembers(roomId);
+                if (cancelled) return;
+                const mapped = members.map((m) => ({
+                    id: m.user_id || m.id,
+                    user_id: m.user_id || m.id,
+                    username: m.username,
+                    subtitle: m.role || 'Room member',
+                    online: true,
+                }));
+                setMembersState({ roomId, list: mapped });
+                if (onMembersLoaded) onMembersLoaded(mapped);
+            } catch (err) {
+                console.error('Failed to fetch room members:', err);
+            }
         }
-        onSummarizeRoom={handleSummarizeRoom}
-        onCreateMermaid={handleCreateMermaid}
-      />
-    </aside>
-  );
+
+        fetchMembers();
+        return () => {
+            cancelled = true;
+        };
+    }, [currentRoom, onMembersLoaded]);
+
+    const activeUsers =
+        currentRoom?.room_id && membersState.roomId === currentRoom.room_id
+            ? membersState.list
+            : [];
+
+    const filteredUsers = activeUsers.filter((user) => {
+        const label =
+            typeof user === 'string' ? user : user.name || user.username || '';
+        return label.toLowerCase().includes(searchQuery.toLowerCase());
+    });
+
+    // Trigger AI summary (room-service + Wikipedia API tool loop) via api-gateway
+    const handleSummarizeRoom = async () => {
+        if (!currentRoom?.room_id || isSummarizing) return;
+        setIsSummarizing(true);
+        try {
+            const result = await summarizeRoom(
+                currentRoom.room_id,
+                currentRoom.title || 'Room',
+            );
+            setCurrentSummary(result.summary || 'Summary generated.');
+            if (onSummaryGenerated) {
+                onSummaryGenerated({
+                    ...result,
+                    generatedAt: new Date().toISOString(),
+                });
+            }
+        } catch (err) {
+            console.error('Failed to summarize room:', err);
+            setCurrentSummary(`Summary failed: ${err.message}`);
+        } finally {
+            setIsSummarizing(false);
+        }
+    };
+
+    const handleInvite = async () => {
+        if (!currentRoom?.room_id) return;
+        try {
+            const invite = await createRoomInvite(currentRoom.room_id);
+            if (invite?.code) {
+                window.prompt('Share this room invite code (valid 2 min):', invite.code);
+            }
+        } catch (err) {
+            console.error('Failed to create invite:', err);
+            window.alert(`Could not create invite: ${err.message}`);
+        }
+    };
+
+    return (
+        <aside id="panel" className="dr-right-panel">
+            <div className="dr-right-header">
+                <h2 className="dr-right-title">Room context</h2>
+            </div>
+
+            <div className="dr-search-box">
+                <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search room context"
+                    className="dr-search-input"
+                />
+                <span className="dr-search-kbd">&#8984;K</span>
+            </div>
+
+            <RoomMembersList members={filteredUsers} onInvite={handleInvite} />
+
+            <QuickToolsPanel
+                agentStatus={
+                    isSummarizing ? 'Analyzing messages...' : 'Ready to collaborate'
+                }
+                currentSummary={currentSummary}
+                onSummarizeRoom={handleSummarizeRoom}
+                isBusy={isSummarizing || !currentRoom}
+            />
+        </aside>
+    );
 }

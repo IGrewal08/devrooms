@@ -1,10 +1,12 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import express from 'express';
 import { createDbPool } from '../db.config';
 import crypto from 'crypto';
 
+dotenv.config({ path: '../.env' });
+
 const app = express();
-const PORT = Number(process.env.PORT || 4002);
+const PORT = process.env.ROOM_SERVICE_PORT || 4002;
 app.use(express.json());
 
 const pool = createDbPool({
@@ -13,19 +15,19 @@ const pool = createDbPool({
 
 // Validate type userId is a UUID
 const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isUuid(value) {
-  return typeof value === 'string' && UUID_RE.test(value);
+    return typeof value === 'string' && UUID_RE.test(value);
 }
 
-// Returns either "Owner", "Member", or null
+// Returns either "OWNER", "MEMBER", or null
 async function getRole(roomId, userId) {
-  const result = await pool.query(
-    'SELECT role FROM room_users WHERE room_id = $1 AND user_id = $2',
-    [roomId, userId],
-  );
-  return result.rows[0] ? result.rows[0].role : null;
+    const result = await pool.query(
+        'SELECT role FROM room_users WHERE room_id = $1 AND user_id = $2',
+        [roomId, userId],
+    );
+    return result.rows[0] ? result.rows[0].role : null;
 }
 
 // For shared route between public and internal routes
@@ -35,30 +37,39 @@ async function fetchMessages(roomId, before, limit) {
     FROM messages WHERE room_id = $1 AND ($2::uuid IS NULL OR created_at < 
     (SELECT created_at FROM messages WHERE id = $2::uuid))
     ORDER BY created_at DESC LIMIT $3`,
-    [roomId, before || null, limit],
-  );
-  return result.rows; // always return newest first
+        [roomId, before || null, limit],
+    );
+    return result.rows; // always return newest first
 }
 
 /**
  * all routes are protected x-user-id header so a middleware is used here (used with JWT)
  */
 function requireUser(req, res, next) {
-  const userId = req.get('x-user-id');
-  if (!isUuid(userId)) {
-    return res.status(401).json({ error: 'Missing user identity' });
-  }
-  req.userId = userId;
-  next();
+    const userId = req.get('x-user-id');
+    if (!isUuid(userId)) {
+        return res.status(401).json({ error: 'Missing user identity' });
+    }
+    req.userId = userId;
+    next();
 }
 
 /**
  * Middleware to check for routes that require role as membership within the room
  */
 async function requireMember(req, res, next) {
-  try {
-    if (!isUuid(req.params.id)) {
-      return res.status(400).json({ error: 'Invalid room id' });
+    try {
+        if (!isUuid(req.params.id)) {
+            return res.status(400).json({ error: 'Invalid room id' });
+        }
+        const role = await getRole(req.params.id, req.userId);
+        if (!role) {
+            return res.status(403).json({ error: 'Not a member of this room' });
+        }
+        req.role = role;
+        next();
+    } catch (err) {
+        next(err);
     }
     const role = await getRole(req.params.id, req.userId);
     if (!role) {
@@ -100,12 +111,12 @@ function requireInternalAuth(req, res, next) {
  * health check
  */
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok ', service: 'room-service', port: PORT });
+    res.json({ status: 'ok', service: 'room-service' });
 });
 
 /**
  * GET /rooms
- * Insert a new room from this user into the database
+ * Fetch all rooms the authenticated user belongs to
  */
 app.get('/rooms', requireUser, async (req, res, next) => {
   try {
@@ -130,17 +141,17 @@ app.get('/rooms', requireUser, async (req, res, next) => {
  * Create a room for this user into the database
  */
 app.post('/rooms', requireUser, async (req, res, next) => {
-  const { title, description } = req.body || {};
-  if (typeof title !== 'string' || title.trim() === '') {
-    return res.status(400).json({
-      error: 'Title is a required field',
-    });
-  }
+    const { title, description } = req.body || {};
+    if (typeof title !== 'string' || title.trim() === '') {
+        return res.status(400).json({
+            error: 'Title is a required field',
+        });
+    }
 
-  // create pool connection for multiple queries
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
+    // create pool connection for multiple queries
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
 
     const roomResult = await client.query(
       `INSERT INTO rooms (owner_id, title, description)
@@ -153,18 +164,18 @@ app.post('/rooms', requireUser, async (req, res, next) => {
     await client.query(
       `INSERT INTO room_users (room_id, user_id, role, joined_at)
        VALUES ($1, $2, 'OWNER', NOW())`,
-      [room.room_id, req.userId],
-    );
+            [room.room_id, req.userId],
+        );
 
-    await client.query('COMMIT');
-    res.status(201).json(room);
-  } catch (err) {
-    await client.query('ROLLBACK');
-    console.error(`Issue creating a room for user ${req.userId}`, err);
-    next(err);
-  } finally {
-    client.release();
-  }
+        await client.query('COMMIT');
+        res.status(201).json(room);
+    } catch (err) {
+        await client.query('ROLLBACK');
+        console.error(`Issue creating a room for user ${req.userId}`, err);
+        next(err);
+    } finally {
+        client.release();
+    }
 });
 
 /**
@@ -596,14 +607,23 @@ app.post('/invites/join', requireUser, async (req, res, next) => {
       await client.query('ROLLBACK');
       return res.status(410).json({ error: 'Invite is invalid or expired' });
     }
+    try {
+        // Delete invite to prevent another user from using
+        const invite = await pool.query(
+            'DELETE FROM invites WHERE code = $1 AND expires_at > now() RETURNING room_id',
+            [code.trim()],
+        );
+        if (!invite.rows[0]) {
+            return res.status(410).json({ error: 'Invite is invalid or expired' });
+        }
 
     const roomId = invite.rows[0].room_id;
     await pool.query(
       `INSERT INTO room_users (room_id, user_id, role, joined_at)
        VALUES ($1, $2, 'MEMBER', NOW())
        ON CONFLICT (room_id, user_id) DO NOTHING`,
-      [roomId, req.userId],
-    );
+            [roomId, req.userId],
+        );
 
     const role = await client.query(
       'SELECT role FROM room_users WHERE room_id = $1 AND user_id = $2',
@@ -648,7 +668,7 @@ app.get(
 );
 
 /**
- * GET /internal/room/:id/members/:userId
+ * GET /internal/rooms/:id/members/:userId
  * ensures a membership check for other services
  */
 app.get(
@@ -689,5 +709,5 @@ app.use((err, req, res, next) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`room-service listening on ${PORT}.`);
+    console.log(`room-service listening on ${PORT}.`);
 });
