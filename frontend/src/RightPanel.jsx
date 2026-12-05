@@ -2,7 +2,15 @@ import { useEffect, useState } from 'react';
 import './App.css';
 import RoomMembersList from './RoomMembersList';
 import QuickToolsPanel from './QuickToolsPanel';
-import { createRoomInvite, getRoomMembers, summarizeRoom } from './api';
+import {
+    createRoomInvite,
+    getRoomMembers,
+    getRoomSummary,
+    summarizeRoom,
+} from './api';
+
+const DEFAULT_SUMMARY_HINT =
+    'Click "Summarize room" to generate an AI summary with Wikipedia tech definitions.';
 
 /**
  * RightPanel (Right Column)
@@ -11,6 +19,7 @@ import { createRoomInvite, getRoomMembers, summarizeRoom } from './api';
  */
 export default function RightPanel({
     currentRoom,
+    latestSummary,
     onMembersLoaded,
     onSummaryGenerated,
 }) {
@@ -18,19 +27,20 @@ export default function RightPanel({
         roomId: null,
         list: [],
     });
-    const [currentSummary, setCurrentSummary] = useState(
-        'Click "Summarize room" to generate an AI summary with Wikipedia tech definitions.',
-    );
+    const [summaryState, setSummaryState] = useState({
+        roomId: null,
+        text: DEFAULT_SUMMARY_HINT,
+    });
     const [isSummarizing, setIsSummarizing] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
 
-    // Fetch room members via api-gateway when active room changes
+    // Fetch room members and latest persisted summary when active room changes
     useEffect(() => {
         const roomId = currentRoom?.room_id;
         if (!roomId) return;
         let cancelled = false;
 
-        async function fetchMembers() {
+        async function fetchContext() {
             try {
                 const members = await getRoomMembers(roomId);
                 if (cancelled) return;
@@ -46,9 +56,21 @@ export default function RightPanel({
             } catch (err) {
                 console.error('Failed to fetch room members:', err);
             }
+
+            try {
+                const saved = await getRoomSummary(roomId);
+                if (cancelled) return;
+                if (saved?.summary) {
+                    setSummaryState({ roomId, text: saved.summary });
+                }
+            } catch (err) {
+                if (!cancelled && err.status !== 404) {
+                    console.error('Failed to fetch room summary:', err);
+                }
+            }
         }
 
-        fetchMembers();
+        fetchContext();
         return () => {
             cancelled = true;
         };
@@ -65,25 +87,39 @@ export default function RightPanel({
         return label.toLowerCase().includes(searchQuery.toLowerCase());
     });
 
-    // Trigger AI summary (room-service + Wikipedia API tool loop) via api-gateway
+    const currentSummary =
+        latestSummary &&
+            currentRoom?.room_id &&
+            latestSummary.roomId === currentRoom.room_id &&
+            latestSummary.summary
+            ? latestSummary.summary
+            : currentRoom?.room_id && summaryState.roomId === currentRoom.room_id
+                ? summaryState.text
+                : DEFAULT_SUMMARY_HINT;
+
+    // Trigger AI summary (room-service + internal wiki-service tool loop) via api-gateway
     const handleSummarizeRoom = async () => {
         if (!currentRoom?.room_id || isSummarizing) return;
+        const roomId = currentRoom.room_id;
         setIsSummarizing(true);
         try {
             const result = await summarizeRoom(
-                currentRoom.room_id,
+                roomId,
                 currentRoom.title || 'Room',
             );
-            setCurrentSummary(result.summary || 'Summary generated.');
+            setSummaryState({
+                roomId,
+                text: result.summary || 'Summary generated.',
+            });
             if (onSummaryGenerated) {
                 onSummaryGenerated({
                     ...result,
-                    generatedAt: new Date().toISOString(),
+                    generatedAt: result.generatedAt || new Date().toISOString(),
                 });
             }
         } catch (err) {
             console.error('Failed to summarize room:', err);
-            setCurrentSummary(`Summary failed: ${err.message}`);
+            setSummaryState({ roomId, text: `Summary failed: ${err.message}` });
         } finally {
             setIsSummarizing(false);
         }

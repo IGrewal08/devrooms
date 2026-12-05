@@ -12,6 +12,7 @@ import {
     logout,
     register,
 } from './api';
+import { connectSocket, disconnectSocket } from './socket';
 
 function App() {
     const [currentRoom, setCurrentRoom] = useState(null);
@@ -33,6 +34,7 @@ function App() {
     // Event-driven workspace reload (used after login, register, or invite join)
     const reloadWorkspace = useCallback(async () => {
         if (!getToken()) {
+            disconnectSocket();
             setShowAuthModal(true);
             return;
         }
@@ -40,6 +42,7 @@ function App() {
         try {
             const userProfile = await getCurrentUser();
             setCurrentUser(userProfile);
+            connectSocket();
 
             const roomList = await getRooms();
             setRooms(roomList);
@@ -54,6 +57,7 @@ function App() {
             console.error('Failed to initialize workspace:', err);
             if (err.status === 401) {
                 clearToken();
+                disconnectSocket();
                 setCurrentUser(null);
                 setRooms([]);
                 setCurrentRoom(null);
@@ -62,7 +66,7 @@ function App() {
         }
     }, []);
 
-    // Initial load on mount (all setState calls happen asynchronously after await)
+    // Initial load on mount
     useEffect(() => {
         if (!getToken()) return;
         let cancelled = false;
@@ -72,6 +76,7 @@ function App() {
                 const userProfile = await getCurrentUser();
                 if (cancelled) return;
                 setCurrentUser(userProfile);
+                connectSocket();
 
                 const roomList = await getRooms();
                 if (cancelled) return;
@@ -88,6 +93,7 @@ function App() {
                 console.error('Failed to initialize workspace:', err);
                 if (err.status === 401) {
                     clearToken();
+                    disconnectSocket();
                     setCurrentUser(null);
                     setRooms([]);
                     setCurrentRoom(null);
@@ -101,6 +107,34 @@ function App() {
             cancelled = true;
         };
     }, []);
+
+    // Listen for room-level WebSocket lifecycle events while authenticated
+    useEffect(() => {
+        if (!currentUser) return;
+        const socket = connectSocket();
+        if (!socket) return;
+
+        const handleRemovedOrDeleted = ({ roomId }) => {
+            setRooms((prev) => prev.filter((r) => r.room_id !== roomId));
+            setCurrentRoom((prev) => (prev?.room_id === roomId ? null : prev));
+        };
+
+        const handleRoomSummary = (summaryPayload) => {
+            if (summaryPayload) {
+                setLatestSummary(summaryPayload);
+            }
+        };
+
+        socket.on('room:removed', handleRemovedOrDeleted);
+        socket.on('room:deleted', handleRemovedOrDeleted);
+        socket.on('room:summary', handleRoomSummary);
+
+        return () => {
+            socket.off('room:removed', handleRemovedOrDeleted);
+            socket.off('room:deleted', handleRemovedOrDeleted);
+            socket.off('room:summary', handleRoomSummary);
+        };
+    }, [currentUser]);
 
     const handleChangeRoom = (room) => {
         setCurrentRoom(room);
@@ -151,6 +185,7 @@ function App() {
 
     const handleLogout = () => {
         logout();
+        disconnectSocket();
         setCurrentUser(null);
         setRooms([]);
         setCurrentRoom(null);
@@ -178,6 +213,7 @@ function App() {
             />
             <RightPanel
                 currentRoom={currentRoom}
+                latestSummary={latestSummary}
                 onMembersLoaded={setRoomMembers}
                 onSummaryGenerated={setLatestSummary}
             />
