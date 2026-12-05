@@ -160,6 +160,15 @@ function attachSocket(httpServer) {
       }
     });
 
+    socket.on('room:leave', ({ roomId } = {}, ack) => {
+      try {
+        socket.leave(`room:${roomId}`);
+        ack?.({ ok: true });
+      } catch {
+        ack?.({ ok: false, error: 'Could not leave room' });
+      }
+    });
+
     socket.on('chat:send', async (payload, ack) => {
       const parsed = sendSchema.safeParse(payload);
       if (!parsed.success) {

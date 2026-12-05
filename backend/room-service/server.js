@@ -299,10 +299,20 @@ app.get(
         return next(err);
       }
 
+      // format the array of users in a room first by validating the users then formatting the data
       const users = await userResults.json();
-      // TODO~~~~
-      const result = userResults.json();
-      return res.json(result.rows);
+      const enrichedUsers = memberRows.map((row) => {
+        const match = users.find(
+          (u) => String(u.user_id ?? u.id) === String(row.user_id),
+        );
+        return {
+          user_id: row.user_id,
+          username: match ? match.username : null,
+          role: row.role,
+          joined_at: row.joined_at,
+        };
+      });
+      return res.json(enrichedUsers);
     } catch (err) {
       console.error(`Issue fetching all member for room ${req.params.id}`, err);
       err.exposeMessage = `Issue fetching all members for room${req.params.id}`;
