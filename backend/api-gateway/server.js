@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import http from 'node:http';
 import express from 'express';
 import cors from 'cors';
@@ -11,28 +11,37 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = process.env.PORT || 4000;
+const PORT = process.env.GATEWAY_PORT || process.env.PORT || 4000;
+const JWT_SECRET = process.env.JWT_SECRET || 'secret';
 
 app.use(express.static(path.join(__dirname, 'public')));
-app.use(cors({ origin: 'http://localhost:5173' }));
+app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' }));
 app.use(express.json({ limit: '10kb' }));
 
 const server = http.createServer(app);
 const io = attachSocket(server);
 
 const SERVICES = {
-  users: process.env.USER_SERVICE || 'http://localhost:4001',
-  rooms: process.env.ROOM_SERVICE || 'http://localhost:4002',
-  ai: process.env.AI_SERVICE || 'http://localhost:4003',
+  users:
+    process.env.USER_SERVICE_URL || process.env.user || 'http://localhost:4001',
+  rooms:
+    process.env.ROOM_SERVICE_URL || process.env.room || 'http://localhost:4002',
+  ai: process.env.AI_SERVICE_URL || process.env.ai || 'http://localhost:4003',
 };
 
-// paths that do not require JWT authentication
+// Paths that do not require JWT authentication
 const PUBLIC_PATHS = new Set(['/api/auth/register', '/api/auth/login']);
 
-// ---------- Callback: for socket handlers to fetch back data ----------
+// Helper to preserve query strings when forwarding requests
+const qs = (req) =>
+  req.originalUrl.includes('?')
+    ? req.originalUrl.slice(req.originalUrl.indexOf('?'))
+    : '';
+
+// ---------- Callback: for socket handlers & forward.js to call upstream services ----------
 export async function callService(
   serviceName,
-  path,
+  servicePath,
   { method = 'GET', body, userId } = {},
 ) {
   const headers = { 'Content-Type': 'application/json' };
@@ -81,18 +90,18 @@ app.get('/api/health', async (req, res) => {
 
 // ---------- JWT ----------
 app.use('/api', (req, res, next) => {
-  const path = req.originalUrl.split('?')[0];
-  if (PUBLIC_PATHS.has(path)) return next();
+  const reqPath = req.originalUrl.split('?')[0];
+  if (PUBLIC_PATHS.has(reqPath)) return next();
 
   const header = req.get('authorization') ?? '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
   if (!token) return res.status(401).json({ error: 'Missing token' });
 
   try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET, {
+    const payload = jwt.verify(token, JWT_SECRET, {
       algorithms: ['HS256'],
     });
-    req.userId = payload.sub;
+    req.userId = payload.sub || payload.id;
     next();
   } catch {
     res.status(401).json({ error: 'Invalid or expired token' });
@@ -397,7 +406,6 @@ app.patch('/api/rooms/:id/messages/:messageId', async (req, res) => {
     );
 
     if (status === 200) {
-      // Clients in the room replace the old message with the edited one
       io.to(`room:${id}`).emit('chat:message:updated', data);
     }
     res.status(status).json(data);
@@ -418,7 +426,6 @@ app.delete('/api/rooms/:id/messages/:messageId', async (req, res) => {
     );
 
     if (status === 204) {
-      // 204 has no body, so the gateway builds the event payload itself
       io.to(`room:${id}`).emit('chat:message:deleted', {
         roomId: id,
         messageId,
@@ -455,7 +462,7 @@ app.post('/api/invites/join', async (req, res) => {
   });
 });
 
-// ---------- AI ----------
+// ---------- AI Summaries ----------
 app.get('/api/rooms/:id/summary', (req, res) => {
   forward(res, 'ai', `/rooms/${encodeURIComponent(req.params.id)}/summary`, {
     userId: req.userId,
@@ -465,14 +472,10 @@ app.get('/api/rooms/:id/summary', (req, res) => {
 app.post('/api/rooms/:id/summary', (req, res) => {
   forward(res, 'ai', `/rooms/${encodeURIComponent(req.params.id)}/summary`, {
     method: 'POST',
+    body: req.body,
     userId: req.userId,
   });
 });
-
-// TODO/Optional if time permits
-app.get('/api/rooms/:id/diagram', (req, res) => {});
-
-app.post('/api/rooms/:id/diagram', (req, res) => {});
 
 // ---------- Other ----------
 app.use((err, req, res, next) => {

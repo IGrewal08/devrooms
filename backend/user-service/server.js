@@ -1,14 +1,3 @@
-/**
- * DevRooms - User Service (Port 4001)
- * Owner: Vin Ong | Teammate: Inder Grewal
- *
- * Responsibilities:
- * - Public/Gateway auth & profile endpoints (/auth/register, /auth/login, /users/me)
- * - Internal microservice endpoints (/internal/users/:id, /internal/users/verify)
- *
- * Note: JWT signing/verification is intentionally stubbed for now.
- *       Look for "TODO (JWT)" markers when integrating jsonwebtoken.
- */
 
 import dotenv from 'dotenv/config';
 import express from 'express';
@@ -58,96 +47,106 @@ function hashPassword(password) {
 function verifyPassword(password, storedHash) {
   if (!storedHash) return false;
 
-  // Support salted scrypt hashes created by registerUser
-  if (storedHash.includes(':')) {
-    const [salt, key] = storedHash.split(':');
-    const derivedKey = crypto.scryptSync(password, salt, 64);
-    const keyBuffer = Buffer.from(key, 'hex');
-    return (
-      derivedKey.length === keyBuffer.length &&
-      crypto.timingSafeEqual(derivedKey, keyBuffer)
+    if (storedHash.includes(':')) {
+        const [salt, key] = storedHash.split(':');
+        const derivedKey = crypto.scryptSync(password, salt, 64);
+        const keyBuffer = Buffer.from(key, 'hex');
+        return (
+            derivedKey.length === keyBuffer.length &&
+            crypto.timingSafeEqual(derivedKey, keyBuffer)
+        );
+    }
+
+    return password === storedHash;
+}
+
+/**
+ * Signs a JWT for an authenticated user using JWT_SECRET from backend/.env.
+ * Includes both `sub` and `id` claims for gateway compatibility.
+ */
+function signToken(user) {
+    const userId = user.user_id || user.id;
+    return jwt.sign(
+        {
+            sub: userId,
+            id: userId,
+            username: user.username,
+            role: user.role || 'member',
+        },
+        JWT_SECRET,
+        { algorithm: 'HS256', expiresIn: '24h' }
     );
-  }
-
-  // Fallback for local dev seed data if seed.js uses plain passwords
-  return password === storedHash;
 }
-
-/**
- * Generates a temporary placeholder token until JWT is implemented.
- * Format: "stub-token:<userId>"
- * TODO (JWT): Replace with jwt.sign({ id: user.id, username: user.username, role: user.role }, process.env.JWT_SECRET, { expiresIn: '24h' })
- */
-function createStubToken(user) {
-  return `stub-token:${user.id}`;
-}
-
-/**
- * Extracts a bearer token from the Authorization header or request body.
- */
-function extractToken(req) {
-  const authHeader = req.headers.authorization || '';
-  if (authHeader.startsWith('Bearer ')) {
-    return authHeader.slice(7).trim();
-  }
-  if (req.body && typeof req.body.token === 'string') {
-    return req.body.token.trim();
-  }
-  return null;
-}
-
-/**
- * Parses the stub token and returns the embedded user ID.
- * TODO (JWT): Replace with jwt.verify(token, process.env.JWT_SECRET)
- */
-function parseStubToken(token) {
-  if (!token || !token.startsWith('stub-token:')) {
-    return null;
-  }
-  const userId = token.slice('stub-token:'.length).trim();
-  return userId || null;
-}
-
-/**
- * Internal authorization for service to service requests using x-api-key
- */
-function requireInternalAuth(req, res, next) {
-  const key = process.env.SERVICE_API_KEY;
-  const providedKey = req.header('x-api-key');
-
-  if (!key || providedKey !== key) {
-    return res.status(401).json({ error: 'Unauthorized internal request' });
-  }
-
-  return next();
-}
-
-/**
- * Health check endpoint for verifying service availability.
- */
-
-app.get('/health', (req, res) => {
-  return res.status(200).json({
-    service: 'user-service',
-    status: 'ok',
-    port: Number(PORT),
-  });
-});
 
 /**
  * POST /auth/register
- * Registers a new user account in PostgreSQL and returns the created profile + stub token.
- * Expected body: { username, password }
+ * Registers a new user account in PostgreSQL and returns the created profile + signed JWT.
+ * Expected body: { username, email?, password, role? }
  */
-app.post('/auth/register', async (req, res, next) => {
-  try {
-    const { username, password } = req.body;
+async function registerUser(req, res) {
+    try {
+        const { username, email, password, role = 'member' } = req.body || {};
+        const schema = await getUserSchema();
 
-    // Basic input validation
-    if (!username || !password) {
-      return res.status(400).json({
-        error: 'username and password are required.',
-      });
+        if (!username || !password || (schema.hasEmail && !email)) {
+            return res.status(400).json({
+                error: schema.hasEmail
+                    ? 'username, email, and password are required.'
+                    : 'username and password are required.',
+            });
+        }
+
+        const trimmedUsername = username.trim();
+        const passwordHash = hashPassword(password);
+
+        const insertCols = ['username'];
+        const values = [trimmedUsername];
+
+        if (schema.hasEmail) {
+            insertCols.push('email');
+            values.push(email.trim().toLowerCase());
+        }
+        if (schema.pwCol) {
+            insertCols.push(schema.pwCol);
+            values.push(passwordHash);
+        }
+        if (schema.hasRole) {
+            insertCols.push('role');
+            values.push(role);
+        }
+
+        const placeholders = values.map((_, idx) => `$${idx + 1}`).join(', ');
+        const returningCols = [
+            schema.idCol,
+            'username',
+            ...(schema.hasEmail ? ['email'] : []),
+            ...(schema.hasRole ? ['role'] : []),
+            ...(schema.hasCreatedAt ? ['created_at'] : []),
+        ].join(', ');
+
+        const insertQuery = `
+            INSERT INTO users (${insertCols.join(', ')})
+            VALUES (${placeholders})
+            RETURNING ${returningCols}
+        `;
+
+        const result = await pool.query(insertQuery, values);
+        const newUser = formatSafeUser(result.rows[0], schema.idCol);
+        const token = signToken(newUser);
+
+        return res.status(201).json({
+            message: 'User registered successfully.',
+            user: newUser,
+            token,
+        });
+    } catch (err) {
+        if (err.code === '23505') {
+            return res.status(409).json({
+                error: 'An account with that email or username already exists.',
+            });
+        }
+        console.error('[registerUser] Error:', err);
+        return res.status(500).json({ error: 'Internal server error during registration.' });
     }
 
     const trimmedUsername = username.trim();
@@ -183,17 +182,66 @@ app.post('/auth/register', async (req, res, next) => {
 
 /**
  * POST /auth/login
- * Authenticates a user by username and password.
- * Expected body: { username, password }
+ * Authenticates a user by email (or username) and password and returns a signed JWT.
+ * Expected body: { email, password } or { username, password }
  */
-app.post('/auth/login', async (req, res, next) => {
-  try {
-    const { username, password } = req.body;
+async function loginUser(req, res) {
+    try {
+        const { email, username, password } = req.body || {};
+        const schema = await getUserSchema();
 
-    if (!username || !password) {
-      return res.status(400).json({
-        error: 'username and password are required.',
-      });
+        if ((!email && !username) || (schema.pwCol && !password)) {
+            return res.status(400).json({
+                error: 'username (or email) and password are required.',
+            });
+        }
+
+        const useEmail = Boolean(email && schema.hasEmail);
+        const lookupValue = useEmail
+            ? email.trim().toLowerCase()
+            : (username || email).trim();
+        const lookupColumn = useEmail ? 'email' : 'username';
+
+        const selectCols = [
+            schema.idCol,
+            'username',
+            ...(schema.hasEmail ? ['email'] : []),
+            ...(schema.pwCol ? [schema.pwCol] : []),
+            ...(schema.hasRole ? ['role'] : []),
+            ...(schema.hasCreatedAt ? ['created_at'] : []),
+        ].join(', ');
+
+        const query = `
+            SELECT ${selectCols}
+            FROM users
+            WHERE ${lookupColumn} = $1
+            LIMIT 1
+        `;
+
+        const result = await pool.query(query, [lookupValue]);
+        if (result.rows.length === 0) {
+            return res.status(401).json({ error: 'Invalid credentials.' });
+        }
+
+        const userRecord = result.rows[0];
+        if (schema.pwCol) {
+            const isValid = verifyPassword(password, userRecord[schema.pwCol]);
+            if (!isValid) {
+                return res.status(401).json({ error: 'Invalid credentials.' });
+            }
+        }
+
+        const safeUser = formatSafeUser(userRecord, schema.idCol);
+        const token = signToken(safeUser);
+
+        return res.status(200).json({
+            message: 'Login successful.',
+            user: safeUser,
+            token,
+        });
+    } catch (err) {
+        console.error('[loginUser] Error:', err);
+        return res.status(500).json({ error: 'Internal server error during login.' });
     }
 
     // VERIFY: Match table and password column names with backend/seed.js
@@ -232,9 +280,7 @@ app.post('/auth/login', async (req, res, next) => {
 
 /**
  * GET /users/me
- * Returns the authenticated user's profile.
- * Reads user ID from API Gateway header (`x-user-id`) or stub Bearer token.
- * TODO (JWT): Validate real JWT or rely on gateway-verified identity headers.
+ * Returns the authenticated user's profile using the gateway-verified x-user-id header.
  */
 app.get('/users/me', async (req, res, next) => {
   try {
@@ -311,8 +357,7 @@ app.get('/internal/users', requireInternalAuth, async (req, res, next) => {
 
 /**
  * GET /internal/users/:id
- * Internal microservice endpoint called by room-service to look up usernames/profiles.
- * Not intended to be exposed directly to public clients through the API Gateway.
+ * Internal microservice endpoint called by sibling services to look up user info.
  */
 app.get('/internal/users/:id', requireInternalAuth, async (req, res, next) => {
   if (!isUuid(req.params.id)) {
