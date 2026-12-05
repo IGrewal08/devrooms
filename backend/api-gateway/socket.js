@@ -7,7 +7,7 @@ export function attachSocket(httpServer) {
         cors: { origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' },
     });
 
-    // ensure same JWT check as REST but for WebSockets
+    // Ensure same JWT check as REST but for WebSockets
     io.use((socket, next) => {
         try {
             const payload = jwt.verify(
@@ -18,6 +18,7 @@ export function attachSocket(httpServer) {
                 },
             );
             socket.data.userId = payload.sub || payload.id;
+            socket.data.username = payload.username || 'User';
             next();
         } catch {
             next(new Error('unauthorized'));
@@ -25,14 +26,16 @@ export function attachSocket(httpServer) {
     });
 
     io.on('connection', (socket) => {
-        const { userId } = socket.data;
+        const { userId, username } = socket.data;
 
-        // per-user room, so the gateway can remove a kicked user from room
+        // Per-user room so the gateway can remove a kicked user from a room
         socket.join(`user:${userId}`);
 
         socket.on('room:join', async ({ roomId } = {}, ack) => {
+            if (!roomId) {
+                return ack?.({ ok: false, error: 'roomId is required' });
+            }
             try {
-                // Room-service called with callService (api-gateway)
                 const { status } = await callService(
                     'rooms',
                     `/rooms/${encodeURIComponent(roomId)}`,
@@ -43,10 +46,17 @@ export function attachSocket(httpServer) {
                 }
 
                 socket.join(`room:${roomId}`);
-                ack?.({ ok: true });
+                ack?.({ ok: true, roomId });
             } catch {
                 ack?.({ ok: false, error: 'Room service unavailable' });
             }
+        });
+
+        socket.on('room:leave', ({ roomId } = {}, ack) => {
+            if (roomId) {
+                socket.leave(`room:${roomId}`);
+            }
+            ack?.({ ok: true });
         });
 
         socket.on('chat:send', async (payload, ack) => {
@@ -57,18 +67,28 @@ export function attachSocket(httpServer) {
                 typeof body !== 'string' ||
                 !body.trim()
             ) {
-                return ack?.({ ok: false, error: 'Invalid message' });
+                return ack?.({ ok: false, status: 400, error: 'Invalid message' });
             }
 
             const result = await saveAndBroadcast(io, roomId, userId, body);
             ack?.(result);
+        });
+
+        socket.on('chat:typing', ({ roomId, isTyping } = {}) => {
+            if (!roomId || !socket.rooms.has(`room:${roomId}`)) return;
+            socket.to(`room:${roomId}`).emit('chat:typing', {
+                roomId,
+                userId,
+                username,
+                isTyping: Boolean(isTyping),
+            });
         });
     });
 
     return io;
 }
 
-// Shared broadcasting so socket handler and REST route can both behave the same (calls service on api-gateway)
+// Shared broadcasting so socket handler and REST route behave identically
 export async function saveAndBroadcast(io, roomId, userId, body) {
     try {
         const { status, data } = await callService(
@@ -77,11 +97,15 @@ export async function saveAndBroadcast(io, roomId, userId, body) {
             { method: 'POST', body: { body }, userId },
         );
         if (status !== 201) {
-            return { ok: false, error: data?.error ?? 'Failed to send message' };
+            return {
+                ok: false,
+                status,
+                error: data?.error ?? 'Failed to send message',
+            };
         }
         io.to(`room:${roomId}`).emit('chat:message', data);
-        return { ok: true, message: data };
+        return { ok: true, status: 201, message: data };
     } catch {
-        return { ok: false, error: 'Failed to send message' };
+        return { ok: false, status: 502, error: 'Room service unavailable' };
     }
 }
