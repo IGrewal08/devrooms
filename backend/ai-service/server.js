@@ -1,13 +1,26 @@
+import fs from 'node:fs';
 import dotenv from 'dotenv';
 import express from 'express';
 import cors from 'cors';
+import Groq from 'groq-sdk';
+import swaggerUi from 'swagger-ui-express';
+import YAML from 'yaml';
 
 dotenv.config({ path: '../.env' });
 
 const app = express();
 const PORT = process.env.AI_SERVICE_PORT || 4003;
-const ROOM_SERVICE_URL =
-  process.env.ROOM_SERVICE_URL || 'http://localhost:4002';
+const ROOM_SERVICE_URL = process.env.ROOM_SERVICE_URL || 'http://localhost:4002';
+const WIKI_SERVICE_URL = process.env.WIKI_SERVICE_URL || 'http://localhost:4004';
+const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
+
+const AI_MODEL =
+    process.env.GROQ_MODEL || process.env.AI_MODEL || 'llama-3.3-70b-versatile';
+const GROQ_API_KEY = process.env.GROQ_API_KEY || process.env.OPENAI_API_KEY || '';
+const AI_MODE = String(process.env.AI_MODE || '').toLowerCase();
+const AI_MOCK =
+    AI_MODE === 'mock' ||
+    String(process.env.AI_MOCK || '').toLowerCase() === 'true';
 const AI_API_URL =
   process.env.AI_API_URL || 'https://api.groq.com/openai/v1/chat/completions';
 const AI_MODEL = process.env.AI_MODEL || 'llama-3.3-70b-versatile';
@@ -15,6 +28,9 @@ const AI_API_KEY = process.env.GROQ_API_KEY || process.env.OPENAI_API_KEY || '';
 const AI_MOCK = String(process.env.AI_MOCK || '').toLowerCase() === 'true';
 
 const MAX_TOOL_CALLS = 5;
+const REQUEST_TIMEOUT_MS = 15000;
+
+const groq = GROQ_API_KEY ? new Groq({ apiKey: GROQ_API_KEY }) : null;
 
 app.use(cors());
 app.use(express.json());
@@ -22,8 +38,38 @@ const pool = createDbPool({
   database: process.env.AI_DB_NAME || 'ai_db',
 });
 
+// Swagger UI at /docs (public)
+const openapiDoc = YAML.parse(
+    fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8'),
+);
+app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
+
 /**
- * Tool 1: Fetch messages from room-service internal endpoint.
+ * GET /health (public)
+ */
+app.get('/health', (req, res) => {
+    res.status(200).json({
+        service: 'ai-service',
+        status: 'ok',
+        port: Number(PORT),
+        mockMode: AI_MOCK || !GROQ_API_KEY,
+        maxToolCalls: MAX_TOOL_CALLS,
+    });
+});
+
+// Internal x-api-key guard for all routes except /health and /docs
+app.use((req, res, next) => {
+    if (req.path === '/health' || req.path.startsWith('/docs')) {
+        return next();
+    }
+    if (req.get('x-api-key') !== SERVICE_API_KEY) {
+        return res.status(401).json({ error: 'Invalid or missing x-api-key.' });
+    }
+    next();
+});
+
+/**
+ * Tool 1: Fetch messages from room-service internal endpoint (with x-api-key).
  * room-service returns newest-first; reverse into chronological order for summarization.
  */
 async function getRoomMessages(roomId, limit = 50) {
@@ -132,7 +178,7 @@ async function lookupWikipediaTerm(term) {
 }
 
 /**
- * OpenAI/Groq-compatible tool definitions exposed to the LLM.
+ * Tool definitions exposed to Groq.
  */
 const TOOL_SCHEMAS = [
   {
@@ -175,9 +221,6 @@ const TOOL_SCHEMAS = [
   },
 ];
 
-/**
- * Executes a single tool by name and returns JSON-serializable output.
- */
 async function executeTool(name, args = {}) {
   if (name === 'get_room_messages') {
     return getRoomMessages(args.roomId, args.limit);
@@ -189,7 +232,54 @@ async function executeTool(name, args = {}) {
 }
 
 /**
- * Detects common technology terms in messages for mock/fallback mode.
+ * Validates and normalizes the final structured JSON output before returning to clients.
+ */
+function validateSummaryPayload(payload, fallbackDefinitions = []) {
+    if (!payload || typeof payload !== 'object') {
+        throw new Error('Model output is not a valid JSON object.');
+    }
+
+    const title =
+        typeof payload.title === 'string' && payload.title.trim()
+            ? payload.title.trim()
+            : 'Room summary';
+
+    const summary =
+        typeof payload.summary === 'string' && payload.summary.trim()
+            ? payload.summary.trim()
+            : '';
+
+    if (!summary) {
+        throw new Error('Validated summary output must include a non-empty summary.');
+    }
+
+    const points = Array.isArray(payload.points)
+        ? payload.points
+            .filter((p) => p && typeof p.text === 'string' && p.text.trim())
+            .map((p) => ({
+                label: typeof p.label === 'string' ? p.label.trim() : 'Note',
+                text: p.text.trim(),
+            }))
+        : [];
+
+    const definitionsSource =
+        Array.isArray(payload.definitions) && payload.definitions.length > 0
+            ? payload.definitions
+            : fallbackDefinitions;
+
+    const definitions = definitionsSource
+        .filter((d) => d && typeof d.term === 'string' && typeof d.definition === 'string')
+        .map((d) => ({
+            term: d.term.trim(),
+            definition: d.definition.trim(),
+            url: typeof d.url === 'string' ? d.url : null,
+        }));
+
+    return { title, summary, points, definitions };
+}
+
+/**
+ * Detects common technology terms in messages for mock mode.
  */
 function detectTechTerms(messages) {
   const knownTerms = [
@@ -235,8 +325,8 @@ function detectTechTerms(messages) {
 }
 
 /**
- * Runs the 2-tool flow in mock mode (calls real room-service + real Wikipedia API,
- * capped at MAX_TOOL_CALLS = 5) so mock mode works without an external LLM key.
+ * Mock mode: calls real room-service + real wiki-service (capped at MAX_TOOL_CALLS = 5)
+ * without requiring a Groq API key.
  */
 async function runMockSummaryAgent(roomId, roomName = 'Room') {
   let toolCallsUsed = 0;
@@ -328,7 +418,7 @@ async function runMockSummaryAgent(roomId, roomName = 'Room') {
 }
 
 /**
- * Runs the LLM agent loop with tool calling (max 5 tool calls total).
+ * Live Groq tool-calling agent loop (strictly capped at MAX_TOOL_CALLS = 5).
  */
 async function runLiveSummaryAgent(roomId, roomName = 'Room') {
   let toolCallsUsed = 0;
@@ -339,7 +429,7 @@ Your ONLY job is to summarize a chat room and inject short Wikipedia definitions
 Workflow:
 1. First call get_room_messages for roomId "${roomId}".
 2. Identify key technologies, frameworks, protocols, or tools mentioned in the messages.
-3. Call lookup_wikipedia_term for the most important mentioned technologies (you have a strict total budget of ${MAX_TOOL_CALLS} tool calls including get_room_messages).
+3. Call lookup_wikipedia_term for the most important mentioned technologies (strict total budget: ${MAX_TOOL_CALLS} tool calls including get_room_messages).
 4. Once you have the messages and definitions, return ONLY valid JSON matching this exact schema (no markdown fences):
 {
   "title": "Room summary",
@@ -542,7 +632,6 @@ async function handleCreateSummary(req, res) {
   }
 }
 
-// Mounted on GET and POST summary paths to match api-gateway forwarding
 app.get('/rooms/:id/summary', handleCreateSummary);
 app.post('/rooms/:id/summary', handleCreateSummary);
 app.post('/rooms/:id/summaries', handleCreateSummary);
