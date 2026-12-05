@@ -10,22 +10,23 @@ dotenv.config({ path: '../.env' });
 
 const app = express();
 const PORT = process.env.AI_SERVICE_PORT || 4003;
-const ROOM_SERVICE_URL = process.env.ROOM_SERVICE_URL || 'http://localhost:4002';
-const WIKI_SERVICE_URL = process.env.WIKI_SERVICE_URL || 'http://localhost:4004';
+const ROOM_SERVICE_URL =
+  process.env.ROOM_SERVICE_URL || 'http://localhost:4002';
+const WIKI_SERVICE_URL =
+  process.env.WIKI_SERVICE_URL || 'http://localhost:4004';
 const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
 
 const AI_MODEL =
-    process.env.GROQ_MODEL || process.env.AI_MODEL || 'llama-3.3-70b-versatile';
-const GROQ_API_KEY = process.env.GROQ_API_KEY || process.env.OPENAI_API_KEY || '';
+  process.env.GROQ_MODEL || process.env.AI_MODEL || 'llama-3.3-70b-versatile';
+const GROQ_API_KEY =
+  process.env.GROQ_API_KEY || process.env.OPENAI_API_KEY || '';
 const AI_MODE = String(process.env.AI_MODE || '').toLowerCase();
 const AI_MOCK =
-    AI_MODE === 'mock' ||
-    String(process.env.AI_MOCK || '').toLowerCase() === 'true';
+  AI_MODE === 'mock' ||
+  String(process.env.AI_MOCK || '').toLowerCase() === 'true';
 const AI_API_URL =
   process.env.AI_API_URL || 'https://api.groq.com/openai/v1/chat/completions';
-const AI_MODEL = process.env.AI_MODEL || 'llama-3.3-70b-versatile';
 const AI_API_KEY = process.env.GROQ_API_KEY || process.env.OPENAI_API_KEY || '';
-const AI_MOCK = String(process.env.AI_MOCK || '').toLowerCase() === 'true';
 
 const MAX_TOOL_CALLS = 5;
 const REQUEST_TIMEOUT_MS = 15000;
@@ -40,7 +41,7 @@ const pool = createDbPool({
 
 // Swagger UI at /docs (public)
 const openapiDoc = YAML.parse(
-    fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8'),
+  fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8'),
 );
 app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
 
@@ -48,24 +49,24 @@ app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
  * GET /health (public)
  */
 app.get('/health', (req, res) => {
-    res.status(200).json({
-        service: 'ai-service',
-        status: 'ok',
-        port: Number(PORT),
-        mockMode: AI_MOCK || !GROQ_API_KEY,
-        maxToolCalls: MAX_TOOL_CALLS,
-    });
+  res.status(200).json({
+    service: 'ai-service',
+    status: 'ok',
+    port: Number(PORT),
+    mockMode: AI_MOCK || !GROQ_API_KEY,
+    maxToolCalls: MAX_TOOL_CALLS,
+  });
 });
 
 // Internal x-api-key guard for all routes except /health and /docs
 app.use((req, res, next) => {
-    if (req.path === '/health' || req.path.startsWith('/docs')) {
-        return next();
-    }
-    if (req.get('x-api-key') !== SERVICE_API_KEY) {
-        return res.status(401).json({ error: 'Invalid or missing x-api-key.' });
-    }
-    next();
+  if (req.path === '/health' || req.path.startsWith('/docs')) {
+    return next();
+  }
+  if (req.get('x-api-key') !== SERVICE_API_KEY) {
+    return res.status(401).json({ error: 'Invalid or missing x-api-key.' });
+  }
+  next();
 });
 
 /**
@@ -235,47 +236,52 @@ async function executeTool(name, args = {}) {
  * Validates and normalizes the final structured JSON output before returning to clients.
  */
 function validateSummaryPayload(payload, fallbackDefinitions = []) {
-    if (!payload || typeof payload !== 'object') {
-        throw new Error('Model output is not a valid JSON object.');
-    }
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Model output is not a valid JSON object.');
+  }
 
-    const title =
-        typeof payload.title === 'string' && payload.title.trim()
-            ? payload.title.trim()
-            : 'Room summary';
+  const title =
+    typeof payload.title === 'string' && payload.title.trim()
+      ? payload.title.trim()
+      : 'Room summary';
 
-    const summary =
-        typeof payload.summary === 'string' && payload.summary.trim()
-            ? payload.summary.trim()
-            : '';
+  const summary =
+    typeof payload.summary === 'string' && payload.summary.trim()
+      ? payload.summary.trim()
+      : '';
 
-    if (!summary) {
-        throw new Error('Validated summary output must include a non-empty summary.');
-    }
+  if (!summary) {
+    throw new Error(
+      'Validated summary output must include a non-empty summary.',
+    );
+  }
 
-    const points = Array.isArray(payload.points)
-        ? payload.points
-            .filter((p) => p && typeof p.text === 'string' && p.text.trim())
-            .map((p) => ({
-                label: typeof p.label === 'string' ? p.label.trim() : 'Note',
-                text: p.text.trim(),
-            }))
-        : [];
+  const points = Array.isArray(payload.points)
+    ? payload.points
+        .filter((p) => p && typeof p.text === 'string' && p.text.trim())
+        .map((p) => ({
+          label: typeof p.label === 'string' ? p.label.trim() : 'Note',
+          text: p.text.trim(),
+        }))
+    : [];
 
-    const definitionsSource =
-        Array.isArray(payload.definitions) && payload.definitions.length > 0
-            ? payload.definitions
-            : fallbackDefinitions;
+  const definitionsSource =
+    Array.isArray(payload.definitions) && payload.definitions.length > 0
+      ? payload.definitions
+      : fallbackDefinitions;
 
-    const definitions = definitionsSource
-        .filter((d) => d && typeof d.term === 'string' && typeof d.definition === 'string')
-        .map((d) => ({
-            term: d.term.trim(),
-            definition: d.definition.trim(),
-            url: typeof d.url === 'string' ? d.url : null,
-        }));
+  const definitions = definitionsSource
+    .filter(
+      (d) =>
+        d && typeof d.term === 'string' && typeof d.definition === 'string',
+    )
+    .map((d) => ({
+      term: d.term.trim(),
+      definition: d.definition.trim(),
+      url: typeof d.url === 'string' ? d.url : null,
+    }));
 
-    return { title, summary, points, definitions };
+  return { title, summary, points, definitions };
 }
 
 /**

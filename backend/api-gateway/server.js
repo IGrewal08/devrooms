@@ -24,7 +24,7 @@ app.use(express.json({ limit: '10kb' }));
 
 // Swagger UI at /docs (public)
 const openapiDoc = YAML.parse(
-    fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8'),
+  fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8'),
 );
 app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
 
@@ -32,10 +32,12 @@ const server = http.createServer(app);
 const io = attachSocket(server);
 
 const SERVICES = {
-    users: process.env.USER_SERVICE_URL || process.env.user || 'http://localhost:4001',
-    rooms: process.env.ROOM_SERVICE_URL || process.env.room || 'http://localhost:4002',
-    ai: process.env.AI_SERVICE_URL || process.env.ai || 'http://localhost:4003',
-    wiki: process.env.WIKI_SERVICE_URL || 'http://localhost:4004',
+  users:
+    process.env.USER_SERVICE_URL || process.env.user || 'http://localhost:4001',
+  rooms:
+    process.env.ROOM_SERVICE_URL || process.env.room || 'http://localhost:4002',
+  ai: process.env.AI_SERVICE_URL || process.env.ai || 'http://localhost:4003',
+  wiki: process.env.WIKI_SERVICE_URL || 'http://localhost:4004',
 };
 
 // Paths that do not require JWT authentication
@@ -222,12 +224,6 @@ async function saveAndBroadcast(io, roomId, userId, body) {
     return { ok: false, error: 'Failed to send message' };
   }
 }
-
-// Query strings are forwarded by building them from req.query
-const qs = (req) => {
-  const s = new URLSearchParams(req.query).toString();
-  return s ? `?${s}` : '';
-};
 
 // ---------- User ----------
 app.get('/api/auth/me', async (req, res) => {
@@ -473,9 +469,9 @@ app.post('/api/invites/join', async (req, res) => {
 
 // ---------- Wikipedia Wrapper ----------
 app.get('/api/wiki/summary/:term', (req, res) => {
-    forward(res, 'wiki', `/wiki/summary/${encodeURIComponent(req.params.term)}`, {
-        userId: req.userId,
-    });
+  forward(res, 'wiki', `/wiki/summary/${encodeURIComponent(req.params.term)}`, {
+    userId: req.userId,
+  });
 });
 
 // ---------- AI Summaries ----------
