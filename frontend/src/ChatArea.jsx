@@ -11,35 +11,115 @@ const API_URL = import.meta.env.VITE_GATEWAY_URL || 'http://localhost:4000';
  * Displays the active room header, scrollable message stream (users + DevAgent),
  * and the bottom ChatInputForm composer.
  */
-export default function ChatArea({ currentRoom }) {
-  const [messages, setMessages] = useState([]);
-  const [inputText, setInputText] = useState('');
-  const [typingUsers] = useState([]); // Ready for Socket.io typing events
+export default function ChatArea({
+    currentRoom,
+    currentUser,
+    roomMembers = [],
+    latestSummary,
+}) {
+    const [roomMessagesState, setRoomMessagesState] = useState({
+        roomId: null,
+        items: [],
+    });
+    const [inputText, setInputText] = useState('');
+    const [typingUsers] = useState([]);
 
-  const roomId = currentRoom?.room_id;
-  // Fetch messages whenever the selected room changes
-  useEffect(() => {
-    if (!roomId) {
-      setMessages([]);
-      return;
-    }
+    // Map user UUIDs to usernames so messages render readable sender names
+    const usernameById = useMemo(() => {
+        const map = {};
+        if (currentUser) {
+            const myId = currentUser.user_id || currentUser.id;
+            if (myId && currentUser.username) {
+                map[myId] = currentUser.username;
+            }
+        }
+        for (const member of roomMembers) {
+            const id = member.user_id || member.id;
+            const name = member.username || member.name;
+            if (id && name) map[id] = name;
+        }
+        return map;
+    }, [currentUser, roomMembers]);
 
-    let ignore = false; // ignore a slow response if the user has switched to a diff room
+    // Fetch messages via api-gateway whenever the selected room changes
+    useEffect(() => {
+        const roomId = currentRoom?.room_id;
+        if (!roomId) return;
+        let cancelled = false;
 
-    async function fetchMessages() {
-      try {
-        const response = await fetch(
-          `${API_URL}/api/rooms/${roomId}/messages`,
-          {
-            headers: {
-              Authorization: `Bearer ${localStorage.getItem('token')}`,
-            },
-          },
-        );
-        const data = await response.json();
+        async function fetchMessages() {
+            try {
+                const roomMessages = await getRoomMessages(roomId);
+                if (!cancelled) {
+                    setRoomMessagesState({ roomId, items: roomMessages });
+                }
+            } catch (err) {
+                console.error('Failed to fetch messages:', err);
+            }
+        }
 
-        if (response.ok && !ignore) {
-          setMessages(data.reverse());
+        fetchMessages();
+        return () => {
+            cancelled = true;
+        };
+    }, [currentRoom]);
+
+    // Derive visible message stream + latest DevAgent summary card (avoids sync setState in effect)
+    const messages = useMemo(() => {
+        const roomId = currentRoom?.room_id;
+        if (!roomId) return [];
+
+        const baseMessages =
+            roomMessagesState.roomId === roomId ? roomMessagesState.items : [];
+
+        if (
+            latestSummary &&
+            (!latestSummary.roomId || latestSummary.roomId === roomId)
+        ) {
+            const agentMessage = {
+                id: `agent-summary-${latestSummary.generatedAt || roomId}`,
+                senderName: 'DevAgent',
+                isAgent: true,
+                content: latestSummary.summary || 'Here is your room summary:',
+                created_at: latestSummary.generatedAt || '',
+                summary: {
+                    title: latestSummary.title || 'Room summary',
+                    roomName: latestSummary.roomName || currentRoom.title || 'Room',
+                    dateLabel: latestSummary.dateLabel || 'Today',
+                    points: latestSummary.points || [],
+                    definitions: latestSummary.definitions || [],
+                    toolsUsed: latestSummary.toolsUsed || [],
+                    aiGenerated: latestSummary.aiGenerated !== false,
+                    footerNote: latestSummary.footerNote,
+                },
+            };
+            return [...baseMessages, agentMessage];
+        }
+
+        return baseMessages;
+    }, [currentRoom, roomMessagesState, latestSummary]);
+
+    // Post a new message to the active room via api-gateway (JWT supplies identity)
+    const handleMessageInput = async (e) => {
+        e.preventDefault();
+        if (!inputText.trim() || !currentRoom?.room_id) return;
+
+        const roomId = currentRoom.room_id;
+        try {
+            const savedMessage = await postRoomMessage(roomId, inputText.trim());
+
+            if (savedMessage) {
+                setRoomMessagesState((prev) => ({
+                    roomId,
+                    items:
+                        prev.roomId === roomId
+                            ? [...prev.items, savedMessage]
+                            : [savedMessage],
+                }));
+                setInputText('');
+            }
+        } catch (err) {
+            console.error('Error posting message:', err);
         }
       } catch (err) {
         console.error('Failed to fetch messages:', err);

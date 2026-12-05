@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import dotenv from 'dotenv';
 import http from 'node:http';
 import express from 'express';
@@ -6,6 +7,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import jwt from 'jsonwebtoken';
 import { Server } from 'socket.io';
+import swaggerUi from 'swagger-ui-express';
+import YAML from 'yaml';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,20 +16,26 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.GATEWAY_PORT || process.env.PORT || 4000;
 const JWT_SECRET = process.env.JWT_SECRET || 'secret';
+const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
 
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' }));
 app.use(express.json({ limit: '10kb' }));
 
+// Swagger UI at /docs (public)
+const openapiDoc = YAML.parse(
+    fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8'),
+);
+app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
+
 const server = http.createServer(app);
 const io = attachSocket(server);
 
 const SERVICES = {
-  users:
-    process.env.USER_SERVICE_URL || process.env.user || 'http://localhost:4001',
-  rooms:
-    process.env.ROOM_SERVICE_URL || process.env.room || 'http://localhost:4002',
-  ai: process.env.AI_SERVICE_URL || process.env.ai || 'http://localhost:4003',
+    users: process.env.USER_SERVICE_URL || process.env.user || 'http://localhost:4001',
+    rooms: process.env.ROOM_SERVICE_URL || process.env.room || 'http://localhost:4002',
+    ai: process.env.AI_SERVICE_URL || process.env.ai || 'http://localhost:4003',
+    wiki: process.env.WIKI_SERVICE_URL || 'http://localhost:4004',
 };
 
 // Paths that do not require JWT authentication
@@ -460,6 +469,13 @@ app.post('/api/invites/join', async (req, res) => {
     body: req.body,
     userId: req.userId,
   });
+});
+
+// ---------- Wikipedia Wrapper ----------
+app.get('/api/wiki/summary/:term', (req, res) => {
+    forward(res, 'wiki', `/wiki/summary/${encodeURIComponent(req.params.term)}`, {
+        userId: req.userId,
+    });
 });
 
 // ---------- AI Summaries ----------

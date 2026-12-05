@@ -1,11 +1,31 @@
+const express = require('express');
+const cors = require('cors');
+const dotenv = require('dotenv');
+const swaggerFs = require('node:fs');
+const swaggerPath = require('node:path');
+const swaggerUi = require('swagger-ui-express');
+const YAML = require('yaml');
+const crypto = require('crypto');
+dotenv.config({ path: '../.env' });
 
-import dotenv from 'dotenv/config';
-import express from 'express';
-import cors from 'cors';
-import crypto from 'crypto';
-import path from 'path';
-import { fileURLToPath } from 'url';
-import { createDbPool } from '../db.config';
+
+const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
+
+const openapiDoc = YAML.parse(
+    fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8'),
+);
+app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
+
+app.use((req, res, next) => {
+    if (req.path === '/health' || req.path.startsWith('/docs')) {
+        return next();
+    }
+    if (req.get('x-api-key') !== SERVICE_API_KEY) {
+        return res.status(401).json({ error: 'Invalid or missing x-api-key.' });
+    }
+    next();
+});
+
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

@@ -2,12 +2,35 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { createDbPool } from '../db.config';
 import crypto from 'crypto';
+import fs from 'node:fs';
+import cors from 'cors';
+import swaggerUi from 'swagger-ui-express';
+import YAML from 'yaml';
 
 dotenv.config({ path: '../.env' });
 
 const app = express();
 const PORT = process.env.ROOM_SERVICE_PORT || 4002;
 app.use(express.json());
+app.use(cors());
+
+
+const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
+
+const openapiDoc = YAML.parse(
+    fs.readFileSync(new URL('./openapi.yaml', import.meta.url), 'utf8'),
+);
+app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
+
+app.use((req, res, next) => {
+    if (req.path === '/health' || req.path.startsWith('/docs')) {
+        return next();
+    }
+    if (req.get('x-api-key') !== SERVICE_API_KEY) {
+        return res.status(401).json({ error: 'Invalid or missing x-api-key.' });
+    }
+    next();
+});
 
 const pool = createDbPool({
   database: process.env.ROOM_DB_NAME || 'room_db',
