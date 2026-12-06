@@ -4,7 +4,7 @@ import MessageItem from './MessageItem';
 import ChatInputForm from './ChatInputForm';
 import { socket } from './socket';
 
-const API_URL = import.meta.env.VITE_GATEWAY_URL || 'http://localhost:4000';
+const API_URL = import.meta.env.VITE_GATEWAY_URL || 'http://localhost:3000';
 
 /**
  * ChatArea (Center Column)

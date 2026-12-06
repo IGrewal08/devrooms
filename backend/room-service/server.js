@@ -1,6 +1,6 @@
 import dotenv from 'dotenv';
 import express from 'express';
-import { createDbPool } from '../db.config';
+import { createDbPool } from '../db.config.js';
 import crypto from 'crypto';
 import fs from 'node:fs';
 import cors from 'cors';
@@ -481,7 +481,7 @@ app.post(
  * PATCH /rooms/:id/messages/:messageId      body: { body }
  * edit or update a existing message only the original poster can update their message
  */
-pp.patch(
+app.patch(
   '/rooms/:id/messages/:messageId',
   requireUser,
   requireMember,

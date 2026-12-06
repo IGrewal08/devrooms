@@ -13,6 +13,8 @@ import {
   register,
 } from './api';
 import { socket } from './socket';
+const API_URL =
+  import.meta.env.VITE_API_GATEWAY_URL || 'http://localhost:3000/api';
 
 function App() {
   const [currentRoom, setCurrentRoom] = useState(null);
@@ -69,7 +71,7 @@ function App() {
   useEffect(() => {
     async function fetchRooms() {
       try {
-        const response = await fetch('http://localhost:4000/api/rooms');
+        const response = await fetch(`${API_URL}/api/rooms`);
         const result = await response.json();
 
         if (result.data && result.data.length > 0) {

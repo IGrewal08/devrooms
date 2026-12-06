@@ -1,4 +1,4 @@
-import { Pool } from 'pg';
+import { Pool, Client } from 'pg';
 import 'dotenv/config';
 
 /**
@@ -16,4 +16,46 @@ export function createDbPool(overrides = {}) {
     max: 10,
     idleTimeoutMillis: 60000,
   });
+}
+
+/**
+ * Ensure a db for this service already exists, if not create a new db before seeding tables
+ */
+export async function ensureDatabase({
+  user,
+  host = 'localhost',
+  password,
+  port = 5432,
+  database,
+}) {
+  if (!database) {
+    throw new Error(`Invalid database name: ${database}`);
+  }
+
+  const adminClient = new Client({
+    user,
+    host,
+    password,
+    port: Number(port),
+    database: 'postgres', // connect to default
+  });
+
+  try {
+    await adminClient.connect();
+    const exists = await adminClient.query(
+      'SELECT * FROM pg_database WHERE datname = $1',
+      [database],
+    );
+
+    if (exists.rowCount === 0) {
+      await adminClient.query(`CREATE DATABASE "${database}"`);
+      console.log(`Created PostgreSQL database "${database}"`);
+    }
+  } catch {
+    throw new Error(
+      'An issued occurred while trying to connect to postgres with adminClient.',
+    );
+  } finally {
+    await adminClient.end().catch(() => {});
+  }
 }

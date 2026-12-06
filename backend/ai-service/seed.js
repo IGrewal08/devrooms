@@ -1,5 +1,15 @@
 import { Client } from 'pg';
-import 'dotenv/config';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import { ensureDatabase } from '../db.config.js';
+import { fetchSeedUsers } from '../user-service/seed.js';
+import { fetchSeedRooms } from '../room-service/seed.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const sql = `
   DO $$ BEGIN
@@ -60,10 +70,17 @@ const sql = `
 `;
 
 async function seedAi() {
-  const userOneId = process.env.SEED_USER_ONE_ID;
-  const userTwoId = process.env.SEED_USER_TWO_ID;
-  const initialRoomId = process.env.SEED_INITIAL_ROOM_ID;
-  const frontendRoomId = process.env.SEED_FRONTEND_ROOM_ID;
+  await ensureDatabase({
+    user: process.env.DB_USER,
+    host: process.env.DB_HOST,
+    database: process.env.AI_DB_NAME,
+    password: process.env.DB_PASSWORD,
+    port: Number(process.env.DB_PORT),
+  });
+
+  // fetch two sample users from user
+  const { userOneId, userTwoId } = await fetchSeedUsers();
+  const { initialRoomId, frontendRoomId } = await fetchSeedRooms();
 
   if (!userOneId || !userTwoId || !initialRoomId || !frontendRoomId) {
     throw new Error(
