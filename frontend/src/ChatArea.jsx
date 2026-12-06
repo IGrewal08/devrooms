@@ -1,10 +1,26 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, act } from 'react';
 import './App.css';
+import {
+  deleteRoomMessage,
+  getRoomMessages,
+  postRoomMessage,
+  updateRoomMessage,
+} from './api.js';
 import MessageItem from './MessageItem';
 import ChatInputForm from './ChatInputForm';
 import { socket } from './socket';
 
 const API_URL = import.meta.env.VITE_GATEWAY_URL || 'http://localhost:3000';
+
+function getRoomId(room) {
+  if (!room) return null;
+  return room.id || room.room_id || null;
+}
+
+function getMessageId(msg) {
+  if (!msg) return null;
+  return msg.id || msg.message_id || null;
+}
 
 /**
  * ChatArea (Center Column)
@@ -22,10 +38,10 @@ export default function ChatArea({
     items: [],
   });
   const [inputText, setInputText] = useState('');
+  const [sending, setSending] = useState(false);
   const [typingUsers] = useState([]);
 
-  // TODO
-  let roomId = null;
+  const activeRoomId = getRoomId(currentRoom);
 
   // Map user UUIDs to usernames so messages render readable sender names
   const usernameById = useMemo(() => {
@@ -46,15 +62,21 @@ export default function ChatArea({
 
   // Fetch messages via api-gateway whenever the selected room changes
   useEffect(() => {
-    const roomId = currentRoom?.room_id;
-    if (!roomId) return;
+    if (!activeRoomId) {
+      setRoomMessagesState({ roomId: null, items: [] });
+      return;
+    }
+
     let cancelled = false;
 
     async function fetchMessages() {
       try {
-        const roomMessages = await getRoomMessages(roomId);
+        const roomMessages = await getRoomMessages(activeRoomId, { limit: 50 });
         if (!cancelled) {
-          setRoomMessagesState({ roomId, items: roomMessages });
+          setRoomMessagesState({
+            roomId: activeRoomId,
+            items: Array.isArray(roomMessages) ? roomMessages.slice(-50) : [],
+          });
         }
       } catch (err) {
         console.error('Failed to fetch messages:', err);
@@ -65,22 +87,91 @@ export default function ChatArea({
     return () => {
       cancelled = true;
     };
-  }, [currentRoom]);
+  }, [activeRoomId]);
+
+  // Listen for live message events in the active room
+  useEffect(() => {
+    if (!activeRoomId) return;
+
+    function onNewMessage(msg) {
+      const msgRoomId = msg.room_id || msg.roomId;
+      if (msgRoomId !== activeRoomId) return;
+
+      const msgId = getMessageId(msg);
+      setRoomMessagesState((prev) => {
+        if (prev.roomId !== activeRoomId) {
+          return { roomId: activeRoomId, items: [msg] };
+        }
+        const exists = prev.items.some((item) => getMessageId(item) === msgId);
+        if (exists) {
+          return prev;
+        }
+        return {
+          roomId: activeRoomId,
+          items: [...prev.items, msg].slice(-50),
+        };
+      });
+    }
+
+    function onUpdatedMessage(msg) {
+      const msgRoomId = msg.room_id || msg.roomId;
+      if (msgRoomId !== activeRoomId) return;
+
+      const msgId = getMessageId(msg);
+      setRoomMessagesState((prev) => {
+        if (prev.roomId !== activeRoomId) return prev;
+        return {
+          roomId: activeRoomId,
+          items: prev.items.map((item) =>
+            getMessageId(item) === msgId ? msg : item,
+          ),
+        };
+      });
+    }
+
+    function onDeletedMessage(payload) {
+      const deletedRoomId = payload?.roomId || payload?.room_id;
+      const deletedMessageId = payload?.messageId || payload?.message_id;
+      if (deletedMessageId !== activeRoomId || !deletedMessageId) return;
+
+      setRoomMessagesState((prev) => {
+        if (prev.roomId !== activeRoomId) return prev;
+        return {
+          roomId: activeRoomId,
+          items: prev.items.filter(
+            (item) => getMessageId(item) !== deletedMessageId,
+          ),
+        };
+      });
+    }
+
+    // socket emits to backend
+    socket.on('chat:message', onNewMessage);
+    socket.on('chat:message:updated', onUpdatedMessage);
+    socket.on('chat:message:deleted', onDeletedMessage);
+
+    return () => {
+      socket.off('chat:message', onNewMessage);
+      socket.off('chat:message:upload', onUpdatedMessage);
+      socket.off('chat:message:deleted', onDeletedMessage);
+    };
+  }, [activeRoomId]);
 
   // Derive visible message stream + latest DevAgent summary card (avoids sync setState in effect)
   const messages = useMemo(() => {
-    const roomId = currentRoom?.room_id;
-    if (!roomId) return [];
+    if (!activeRoomId) return [];
 
     const baseMessages =
-      roomMessagesState.roomId === roomId ? roomMessagesState.items : [];
+      roomMessagesState.roomId === activeRoomId
+        ? roomMessagesState.items.slice(-50)
+        : [];
 
     if (
       latestSummary &&
-      (!latestSummary.roomId || latestSummary.roomId === roomId)
+      (!latestSummary.roomId || latestSummary.roomId === activeRoomId)
     ) {
       const agentMessage = {
-        id: `agent-summary-${latestSummary.generatedAt || roomId}`,
+        id: `agent-summary-${latestSummary.generatedAt || activeRoomId}`,
         senderName: 'DevAgent',
         isAgent: true,
         content: latestSummary.summary || 'Here is your room summary:',
@@ -100,82 +191,88 @@ export default function ChatArea({
     }
 
     return baseMessages;
-  }, [currentRoom, roomMessagesState, latestSummary]);
-
-  /**
-    // Post a new message to the active room via api-gateway (JWT supplies identity)
-    const handleMessageInput = async (e) => {
-        e.preventDefault();
-        if (!inputText.trim() || !currentRoom?.room_id) return;
-
-        const roomId = currentRoom.room_id;
-        try {
-            const savedMessage = await postRoomMessage(roomId, inputText.trim());
-
-            if (savedMessage) {
-                setRoomMessagesState((prev) => ({
-                    roomId,
-                    items:
-                        prev.roomId === roomId
-                            ? [...prev.items, savedMessage]
-                            : [savedMessage],
-                }));
-                setInputText('');
-            }
-        } catch (err) {
-            console.error('Error posting message:', err);
-        }
-      }
-    */
-
-  // listen for live message events in this room
-  useEffect(() => {
-    function onNewMessage(msg) {
-      if (msg.room_id === roomId) {
-        setMessages((prev) => [...prev, msg]);
-      }
-    }
-
-    function onUpdatedMessage(msg) {
-      if (msg.room_id !== roomId) {
-        return;
-      }
-      setMessages((prev) => {
-        prev.map((m) => (m.message_id === msg.message_id ? msg : m));
-      });
-    }
-
-    function onDeletedMessage({ roomId: deletedRoomId, messageId }) {
-      if (deletedRoomId !== roomId) {
-        return;
-      }
-      setMessages((prev) => prev.filter((m) => m.message_id !== messageId));
-    }
-
-    socket.on('chat:message', onNewMessage);
-    socket.on('chat:message:updated', onUpdatedMessage);
-    socket.on('chat:message:deleted', onDeletedMessage);
-
-    return () => {
-      socket.off('chat:message', onNewMessage);
-      socket.off('chat:message:updated', onUpdatedMessage);
-      socket.off('chat:message:deleted', onDeletedMessage);
-    };
-  }, [roomId]);
+  }, [activeRoomId, currentRoom, roomMessagesState, latestSummary]);
 
   // Send through the socket. The sender receives their own message through the broadcast.
-  const handleMessageInput = async (e) => {
+  async function handleMessageInput(e) {
     e.preventDefault();
-    if (!inputText.trim() || !currentRoom) return;
+    const trimmed = inputText.trim();
+    if (!trimmed || !activeRoomId || sending) return;
 
-    socket.emit('chat:send', { roomId, body: inputText.trim() }, (res) => {
-      if (res.ok) {
-        setInputText('');
-      } else {
-        console.error('Failed to send message', res.error);
+    setSending(true);
+    try {
+      const savedMessage = await postRoomMessage(activeRoomId, trimmed);
+      setInputText('');
+
+      if (savedMessage) {
+        const savedId = getMessageId(savedMessage);
+        setRoomMessagesState((prev) => {
+          const currentItems = prev.roomId === activeRoomId ? prev.items : [];
+          const exists = currentItems.some(
+            (item) => getMessageId(item) === savedId,
+          );
+          if (exists) {
+            return { roomId: activeRoomId, items: currentItems.slice(-50) };
+          }
+          return {
+            roomId: activeRoomId,
+            items: [...currentItems, savedMessage].slice(-50),
+          };
+        });
       }
-    });
-  };
+    } catch (err) {
+      console.error('Error posting message:', err);
+      window.alert(`Could not send message: ${err.message}`);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleEditMessage(message, nextBody) {
+    const msgId = getMessageId(message);
+    if (!activeRoomId || !msgId || !nextBody || !nextBody.trim()) return;
+
+    try {
+      const updated = await updateRoomMessage(
+        activeRoomId,
+        msgId,
+        nextBody.trim(),
+      );
+      setRoomMessagesState((prev) => {
+        if (prev.roomId !== activeRoomId) return prev;
+        return {
+          roomId: activeRoomId,
+          items: prev.items.map((item) =>
+            getMessageId(item) === msgId
+              ? updated || { ...item, body: nextBody.trim() }
+              : item,
+          ),
+        };
+      });
+    } catch (err) {
+      console.error('Error updating message:', err);
+      window.alert(`Could not update message: ${err.message}`);
+    }
+  }
+
+  async function handleDeleteMessage(message) {
+    const msgId = getMessageId(message);
+    if (!activeRoomId || !msgId) return;
+
+    try {
+      await deleteRoomMessage(activeRoomId, msgId);
+      setRoomMessagesState((prev) => {
+        if (prev.roomId !== activeRoomId) return prev;
+        return {
+          roomId: activeRoomId,
+          items: prev.items.filter((item) => getMessageId(item) !== msgId),
+        };
+      });
+    } catch (err) {
+      console.error('Error deleting message:', err);
+      window.alert(`Could not delete message: ${err.message}`);
+    }
+  }
 
   return (
     <main
@@ -234,12 +331,25 @@ export default function ChatArea({
         >
           <ul className="dr-message-list">
             {messages.length > 0 ? (
-              messages.map((message, index) => (
-                <MessageItem
-                  key={message.message_id}
-                  message={message}
-                />
-              ))
+              messages.map((message, index) => {
+                const senderId =
+                  message.poster_id || message.user_id || message.senderId;
+                const senderName =
+                  message.senderName ||
+                  usernameById[senderId] ||
+                  message.username ||
+                  'User';
+
+                return (
+                  <MessageItem
+                    key={getMessageId(message) || index}
+                    message={message}
+                    senderName={senderName}
+                    onEdit={handleEditMessage}
+                    onDelete={handleDeleteMessage}
+                  />
+                );
+              })
             ) : (
               <p className="no-messages dr-empty-state">No messages yet!</p>
             )}
