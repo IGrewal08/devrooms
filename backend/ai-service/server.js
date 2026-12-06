@@ -5,6 +5,7 @@ import cors from 'cors';
 import Groq from 'groq-sdk';
 import swaggerUi from 'swagger-ui-express';
 import YAML from 'yaml';
+import { createDbPool } from '../db.config.js';
 
 dotenv.config({ path: '../.env' });
 

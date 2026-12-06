@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, act } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import './App.css';
 import {
   deleteRoomMessage,
@@ -42,6 +42,7 @@ export default function ChatArea({
   const [typingUsers] = useState([]);
 
   const activeRoomId = getRoomId(currentRoom);
+  const chatLogRef = useRef(null);
 
   // Map user UUIDs to usernames so messages render readable sender names
   const usernameById = useMemo(() => {
@@ -192,6 +193,12 @@ export default function ChatArea({
 
     return baseMessages;
   }, [activeRoomId, currentRoom, roomMessagesState, latestSummary]);
+
+  useEffect(() => {
+    const el = chatLogRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.length, activeRoomId]);
 
   // Send through the socket. The sender receives their own message through the broadcast.
   async function handleMessageInput(e) {
@@ -344,6 +351,7 @@ export default function ChatArea({
                   <MessageItem
                     key={getMessageId(message) || index}
                     message={message}
+                    currentUser={currentUser}
                     senderName={senderName}
                     onEdit={handleEditMessage}
                     onDelete={handleDeleteMessage}

@@ -1,15 +1,21 @@
 import RoomSummaryCard from './RoomSummaryCard';
+import { useState } from 'react';
 
 /**
  * Generates two-letter initials for a user's circular avatar badge.
  */
-function getInitials(name = 'U') {
-    return String(name)
-        .trim()
-        .split(/\s+/)
-        .slice(0, 2)
-        .map((part) => part[0]?.toUpperCase() || '')
-        .join('');
+function getInitials(name = 'User') {
+  const cleaned = String(name || 'User').trim();
+  if (!cleaned) return 'U';
+
+  const parts = cleaned.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length === 1) {
+    return parts[0].slice(0, 2).toUpperCase();
+  }
+
+  const firstInitial = parts[0][0] || '';
+  const lastInitial = parts[parts.length - 1][0] || '';
+  return `${firstInitial}${lastInitial}`.toUpperCase() || 'U';
 }
 
 /**
@@ -17,37 +23,135 @@ function getInitials(name = 'U') {
  * Renders an individual chat row matching the DevRooms Figma layout
  * and embedded DevAgent summary cards.
  */
-export default function MessageItem({ message }) {
-    const senderName =
-        message.senderName || message.username || message.poster_id || 'User';
-    const content = message.content ?? message.message ?? message.body ?? '';
-    const isAgent = Boolean(message.isAgent || message.is_agent);
-    const timestamp =
-        message.timestamp ||
-        (message.created_at
-            ? new Date(message.created_at).toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-            })
-            : '');
+export default function MessageItem({
+  message,
+  senderName: senderNameProp,
+  currentUser,
+  onEdit,
+  onDelete,
+}) {
+  const [isEditing, setIsEditing] = useState(false);
 
-    return (
-        <li id="chat" className={`dr-message-row ${isAgent ? 'dr-message-agent' : ''}`}>
-            <div className={`dr-avatar ${isAgent ? 'dr-avatar-agent' : ''}`}>
-                {isAgent ? '\u2726' : getInitials(senderName)}
-            </div>
+  const rawContent = message.content ?? message.message ?? message.body ?? '';
+  const [draftText, setDraftText] = useState(rawContent);
 
-            <div className="dr-message-body">
-                <div className="dr-message-header">
-                    <span className="posterHeader dr-sender-name">{senderName}</span>
-                    {isAgent && <span className="dr-agent-badge">AGENT</span>}
-                    {timestamp && <span className="dr-timestamp">{timestamp}</span>}
-                </div>
+  const isAgent = Boolean(message.isAgent || message.is_agent);
+  const displayName = isAgent
+    ? 'DevAgent'
+    : senderNameProp || message.senderName || message.username || 'User';
 
-                {content && <p className="chatContent dr-message-text">{content}</p>}
+  const senderId =
+    message.poster_id || message.user_id || message.senderId || null;
+  const currentUserId = currentUser?.id || currentUser.user_id || null;
+  const isOwnMessage =
+    !isAgent &&
+    Boolean(senderId) &&
+    Boolean(currentUserId) &&
+    String(senderId) === String(currentUserId);
 
-                {message.summary && <RoomSummaryCard {...message.summary} />}
-            </div>
-        </li>
-    );
+  const timestamp =
+    message.timestamp ||
+    (message.created_at
+      ? new Date(message.created_at).toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : '');
+
+  function handleStartEdit() {
+    setDraftText(rawContent);
+    setIsEditing(true);
+  }
+
+  function handleCancelEdit() {
+    setDraftText(rawContent);
+    setIsEditing(false);
+  }
+
+  async function handleSaveEdit(e) {
+    e.preventDefault();
+    const trimmed = draftText.trim();
+    if (!trimmed || !onEdit) return;
+    await onEdit(message, trimmed);
+    setIsEditing(false);
+  }
+
+  async function handleDeleteClick() {
+    if (!onDelete) return;
+    await onDelete(message);
+  }
+
+  return (
+    <li
+      id="chat"
+      className={`dr-message-row ${isAgent ? 'dr-message-agent' : ''}`}
+    >
+      <div className={`dr-avatar ${isAgent ? 'dr-avatar-agent' : ''}`}>
+        {isAgent ? '\u2726' : getInitials(displayName)}
+      </div>
+
+      <div className="dr-message-body">
+        <div className="dr-message-header">
+          <span className="posterHeader dr-sender-name">{displayName}</span>
+          {isAgent && <span className="dr-agent-badge">AGENT</span>}
+          {timestamp && <span className="dr-timestamp">{timestamp}</span>}
+        </div>
+
+        {isEditing ? (
+          <form
+            onSubmit={handleSaveEdit}
+            className="dr-edit-form"
+          >
+            <input
+              type="text"
+              value={draftText}
+              onChange={(e) => setDraftText(e.target.value)}
+              className="dr-edit-input"
+            />
+            <button
+              type="submit"
+              className="dr-msg-action-btn"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              onClick={handleCancelEdit}
+              className="dr-msg-action-btn"
+            >
+              Cancel
+            </button>
+          </form>
+        ) : (
+          rawContent && (
+            <p className="chatContent dr-message-text">{rawContent}</p>
+          )
+        )}
+        {message.summary && <RoomSummaryCard {...message.summary} />}
+      </div>
+
+      {isOwnMessage && !isEditing && (
+        <div className="dr-message-actions">
+          {onEdit && (
+            <button
+              type="button"
+              onClick={handleStartEdit}
+              className="dr-msg-action-btn"
+            >
+              Edit
+            </button>
+          )}
+          {onDelete && (
+            <button
+              type="button"
+              onClick={handleDeleteClick}
+              className="dr-msg-action-btn"
+            >
+              Delete
+            </button>
+          )}
+        </div>
+      )}
+    </li>
+  );
 }
