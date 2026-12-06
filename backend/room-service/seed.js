@@ -1,10 +1,21 @@
 import { Client } from 'pg';
-import 'dotenv/config';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import { ensureDatabase } from '../db.config.js';
+import { fetchSeedUsers } from '../user-service/seed.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const sql = `
+  CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
   DO $$ BEGIN
     CREATE TYPE room_role AS ENUM ('OWNER', 'MEMBER');
   EXCEPTION
@@ -17,7 +28,8 @@ const sql = `
     title VARCHAR(255) NOT NULL,
     description VARCHAR(255),
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT rooms_owner_title_unique UNIQUE (owner_id, title)
   );
 
   CREATE INDEX IF NOT EXISTS rooms_owner_id_idx ON rooms (owner_id);
@@ -57,8 +69,16 @@ const sql = `
 `;
 
 async function seedRooms() {
-  const userOneId = process.env.SEED_USER_ONE_ID;
-  const userTwoId = process.env.SEED_USER_TWO_ID;
+  await ensureDatabase({
+    user: process.env.DB_USER,
+    host: process.env.DB_HOST,
+    database: process.env.ROOM_DB_NAME,
+    password: process.env.DB_PASSWORD,
+    port: Number(process.env.DB_PORT),
+  });
+
+  // fetch two sample users from user
+  const { userOneId, userTwoId } = await fetchSeedUsers();
 
   if (!userOneId || !userTwoId) {
     throw new Error(
@@ -66,7 +86,7 @@ async function seedRooms() {
     );
   }
 
-  if (!UUID_RE.text(userOneId) || !UUID_RE.test(userTwoId)) {
+  if (!UUID_RE.test(userOneId) || !UUID_RE.test(userTwoId)) {
     throw new Error(
       'SEED_USER_ONE_ID and SEED_USER_TWO_ID must be valid UUIDs.',
     );
@@ -91,7 +111,7 @@ async function seedRooms() {
        VALUES ($1, $2, $3)
        ON CONFLICT (owner_id, title) DO UPDATE
         SET description = EXCLUDED.description,
-          update_at = CURRENT_TIMESTAMP
+          updated_at = CURRENT_TIMESTAMP
        RETURNING id;`,
       [
         userOneId,
@@ -188,6 +208,37 @@ async function seedRooms() {
     throw err;
   } finally {
     await client.end().catch(() => {});
+  }
+}
+
+export async function fetchSeedRooms() {
+  const roomDBClient = new Client({
+    user: process.env.DB_USER,
+    host: process.env.DB_HOST || 'localhost',
+    database: process.env.ROOM_DB_NAME || 'room_db',
+    password: process.env.DB_PASSWORD || 'password',
+    port: Number(process.env.DB_PORT || 5432),
+  });
+
+  try {
+    await roomDBClient.connect();
+    const res = await roomDBClient.query(
+      `SELECT id, owner_id, title FROM rooms WHERE title = ANY($1::text[])`,
+      [['Initial Room', 'Frontend']],
+    );
+
+    const initialRoom = res.rows.find((row) => row.title === 'Initial Room');
+    const frontendRoom = res.rows.find((row) => row.title === 'Frontend');
+
+    if (!initialRoom?.id || !frontendRoom?.id) {
+      throw new Error(
+        'Missing Initial Room or Frontend in room_db.title. Run room-service/seed.js first',
+      );
+    }
+
+    return { initialRoomId: initialRoom.id, frontendRoomId: frontendRoom.id };
+  } finally {
+    await roomDBClient.end().catch(() => {});
   }
 }
 

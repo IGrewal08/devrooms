@@ -1,5 +1,13 @@
 import { Client } from 'pg';
-import 'dotenv/config';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import { ensureDatabase } from '../db.config.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const sql = `
     CREATE TABLE IF NOT EXISTS users (
@@ -11,6 +19,14 @@ const sql = `
 `;
 
 async function seedUsers() {
+  await ensureDatabase({
+    user: process.env.DB_USER,
+    host: process.env.DB_HOST,
+    database: process.env.USER_DB_NAME,
+    password: process.env.DB_PASSWORD,
+    port: Number(process.env.DB_PORT),
+  });
+
   const client = new Client({
     user: process.env.USER_DB_USER || process.env.DB_USER,
     host: process.env.USER_DB_HOST || process.env.DB_HOST || 'localhost',
@@ -58,6 +74,37 @@ async function seedUsers() {
     throw err;
   } finally {
     await client.end().catch(() => {});
+  }
+}
+
+export async function fetchSeedUsers() {
+  const userDBClient = new Client({
+    user: process.env.DB_USER,
+    host: process.env.DB_HOST || 'localhost',
+    database: process.env.USER_DB_NAME || 'user_db',
+    password: process.env.DB_PASSWORD || 'password',
+    port: Number(process.env.DB_PORT || 5432),
+  });
+
+  try {
+    await userDBClient.connect();
+    const res = await userDBClient.query(
+      `SELECT id, username FROM users WHERE username = ANY($1::text[])`,
+      [['test_user_one', 'test_user_two']],
+    );
+
+    const userOne = res.rows.find((row) => row.username === 'test_user_one');
+    const userTwo = res.rows.find((row) => row.username === 'test_user_two');
+
+    if (!userOne?.id || !userTwo?.id) {
+      throw new Error(
+        'Missing test_user_one or test_user_two in user_db.users. Run user-service/seed.js first',
+      );
+    }
+
+    return { userOneId: userOne.id, userTwoId: userTwo.id };
+  } finally {
+    await userDBClient.end().catch(() => {});
   }
 }
 

@@ -9,8 +9,10 @@ import { createDbPool } from '../db.config.js';
 import swaggerUi from 'swagger-ui-express';
 import YAML from 'yaml';
 import fs from 'node:fs';
+import jwt from 'jsonwebtoken';
 
 const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
+const JWT_SECRET = process.env.JWT_SECRET || 'secret';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,6 +21,7 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const app = express();
 const PORT = Number(process.env.USER_SERVICE_PORT || 4001);
+
 const pool = createDbPool({
   database: process.env.USER_DB_NAME || 'user_db',
 });
@@ -111,6 +114,18 @@ function requireInternalAuth(req, res, next) {
     return res.status(401).json({ error: 'Unauthorized internal request ' });
   }
   return next();
+}
+
+/**
+ * extract JWT token from HTTP header
+ */
+function extractToken(req) {
+  const authHeader = req.headers['authorization'];
+  const token =
+    authHeader && authHeader.startsWith('Bearer ')
+      ? authHeader.split(' ')[1]
+      : null;
+  return token;
 }
 
 app.get('/health', (req, res) => {

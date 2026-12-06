@@ -7,7 +7,7 @@
     "install-all": "npm install && npm --prefix backend install && npm --prefix backend/api-gateway install && npm --prefix backend/user-service install && npm --prefix backend/room-service install && npm --prefix backend/ai-service install && npm --prefix backend/wiki-service install && npm --prefix frontend install",
     "start": "concurrently -n users,rooms,wiki,ai,gateway,client -c blue,green,magenta,yellow,cyan,white \"npm --prefix backend/user-service start\" \"npm --prefix backend/room-service start\" \"npm --prefix backend/wiki-service start\" \"npm --prefix backend/ai-service start\" \"npm --prefix backend/api-gateway start\" \"npm --prefix frontend run dev\"",
     "start:backend": "concurrently -n users,rooms,wiki,ai,gateway -c blue,green,magenta,yellow,cyan \"npm --prefix backend/user-service start\" \"npm --prefix backend/room-service start\" \"npm --prefix backend/wiki-service start\" \"npm --prefix backend/ai-service start\" \"npm --prefix backend/api-gateway start\"",
-    "seed": "node backend/seed.js",
+    "seed": "node backend/user-service/seed.js && node backend/room-service/seed.js && node backend/ai-service/seed.js",
     "lint:api": "redocly lint"
   },
   "dependencies": {
