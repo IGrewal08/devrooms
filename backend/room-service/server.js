@@ -296,12 +296,12 @@ app.get(
       const membersResult = await pool.query(
         `SELECT user_id, role, joined_at
         FROM room_users
-        WHERE room_id $1
+        WHERE room_id = $1
         ORDER BY joined_at`,
         [req.params.id],
       );
 
-      const memberRows = membersResult.Result.rows;
+      const memberRows = membersResult.rows;
       if (memberRows.length === 0) {
         return res.json([]);
       }
