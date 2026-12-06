@@ -115,6 +115,18 @@ function App() {
     setLatestSummary(null);
   }
 
+  function handleRoomDeleted(deleteRoomId) {
+    const remaining = rooms.filter((r) => (r.id || r.room_id) !== deleteRoomId);
+    setRooms(remaining);
+
+    const currentId = currentRoom?.id || currentRoom?.room_id;
+    if (currentId === deleteRoomId) {
+      setCurrentRoom(remaining[0] || null);
+      setRoomMembers([]);
+      setLatestSummary(null);
+    }
+  }
+
   async function handleAuthSubmit(e) {
     e.preventDefault();
     setAuthError('');
@@ -159,7 +171,9 @@ function App() {
         currentRoom={currentRoom}
         currentUser={currentUser}
         handleChangeRoom={handleChangeRoom}
+        onRoomsLoaded={setRooms}
         onRoomCreated={handleRoomCreated}
+        onRoomDeleted={handleRoomDeleted}
         onRoomJoined={loadWorkspace}
         onOpenSettings={() => setShowAuthModal(true)}
       />

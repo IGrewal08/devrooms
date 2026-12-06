@@ -112,7 +112,7 @@ export async function getRooms() {
   return unwrapArray(result);
 }
 
-export async function createRoom({ title, description = '' }) {
+export async function createRooms({ title, description = '' }) {
   const result = await apiFetch('/rooms', {
     method: 'POST',
     body: JSON.stringify({ title, description }),

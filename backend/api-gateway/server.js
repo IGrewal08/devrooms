@@ -287,7 +287,7 @@ app.delete('/api/rooms/:id', async (req, res) => {
   try {
     const { status, data } = await callService(
       'rooms',
-      `/roms/${encodeURIComponent(id)}`,
+      `/rooms/${encodeURIComponent(id)}`,
       { method: 'DELETE', userId: req.userId },
     );
 

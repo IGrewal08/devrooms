@@ -1,8 +1,19 @@
 import { useState, useEffect } from 'react';
 import UserProfileFooter from './UserProfileFooter';
-import { createRoom, joinRoomWithInvite } from './api';
+import {
+  createRooms,
+  deleteRoom,
+  getRooms,
+  joinRoomWithInvite,
+} from './api.js';
+import { socket } from './socket.js';
 
 const API_URL = import.meta.env.VITE_GATEWAY_URL || 'http://localhost:3000';
+
+function getRoomId(room) {
+  if (!room) return null;
+  return room.id || room.room_id || null;
+}
 
 /**
  * Sidebar (Left Column)
@@ -14,98 +25,123 @@ export default function Sidebar({
   currentRoom,
   currentUser,
   handleChangeRoom,
+  onRoomsLoaded,
   onRoomCreated,
+  onRoomDeleted,
   onRoomJoined,
   onOpenSettings,
 }) {
   const [projects] = useState([]);
   const [newRoomName, setNewRoomName] = useState('');
-
-  //TODO
-  let initialRooms = [];
+  const [busyCreate, setBusyCreate] = useState(false);
+  const [deletingId, setDeletingId] = useState(null);
 
   useEffect(() => {
-    async function fetchSideData() {
-      try {
-        const roomResponse = await fetch(`${API_URL}/api/rooms`);
-        const roomResult = await roomResponse.json();
+    if (!currentUser) return;
 
-        if (roomResult.data) {
-          setRooms(roomResult.data);
+    let active = true;
+
+    async function loadSidebarRooms() {
+      try {
+        const list = await getRooms();
+        if (!active) return;
+        const roomArray = Array.isArray(list) ? list : [];
+        if (onRoomsLoaded) {
+          onRoomsLoaded(roomArray);
         }
       } catch (err) {
         console.error('Failed to fetch rooms in sidebar: ', err);
       }
     }
 
-    if (initialRooms && initialRooms.length > 0) {
-      setRooms(initialRooms);
-    } else {
-      fetchSideData();
-    }
-    // TODO create projects (table in db)
-    // TODO fetching diff users on auth (GET /users/me).
-  }, [initialRooms]);
+    loadSidebarRooms();
+
+    return () => {
+      active = false;
+    };
+  }, [currentUser, onRoomsLoaded]);
 
   // Create a new room via POST /api/rooms and append it to the sidebar list
-  const handleCreateRooms = async (e) => {
+  async function handleCreateRooms(e) {
     e.preventDefault();
-    if (!newRoomName.trim()) return;
+    const trimmedTitle = newRoomName.trim();
+    if (!trimmedTitle || busyCreate) return;
 
+    setBusyCreate(true);
     try {
-      const response = await fetch(`${API_URL}/api/rooms`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: 1,
-          title: newRoomName,
-          description: 'Room create from sidebar',
-        }),
+      const created = await createRooms({
+        title: trimmedTitle,
+        description: 'Room created from sidebar',
       });
-
-      const result = await response.json();
-
-      if (response.ok) {
-        setRooms((prevRooms) => [...prevRooms, result.data[0]]);
-        setNewRoomName('');
-      } else {
-        console.error('Failed to create room:', result.message);
+      setNewRoomName('');
+      if (onRoomCreated && created) {
+        onRoomCreated(created);
       }
     } catch (err) {
       console.error('Error creating room: ', err);
+      window.alert(`Could not create room: ${err.message}`);
+    } finally {
+      setBusyCreate(false);
     }
-  };
+  }
+
+  async function handleDeleteRoom(e, room) {
+    e.stopPropagation();
+    const roomId = getRoomId(room);
+    if (!roomId || deletingId) return;
+
+    setDeletingId(roomId);
+    try {
+      await deleteRoom(roomId);
+      if (onRoomDeleted) {
+        onRoomDeleted(roomId);
+      }
+    } catch (err) {
+      console.error('Error deleting room:', err);
+      window.alert(`Could not delete room: ${err.message}`);
+    } finally {
+      setDeletingId(null);
+    }
+  }
 
   // Ensure user emits a leave when joining a new room
   function selectRoom(room) {
-    if (currentRoom) {
-      socket.emit('room:leave', { roomId: currentRoom.room_id });
+    const prevId = getRoomId(currentRoom);
+    const nextId = getRoomId(room);
+
+    if (prevId && prevId !== nextId) {
+      socket.emit('room:leave', { roomId: prevId });
     }
-    socket.emit('room:join', { roomId: room.room_id }, (res) => {
-      if (!res.ok) {
-        alert(res.error);
-      }
-      // TODO use this response for a bad request (payload: {ok: boolean, error })
-    });
+    if (nextId) {
+      socket.emit('room:join', { roomId: nextId }, (res) => {
+        if (res && !res.ok) {
+          window.alert(res.error || 'Unable to join room');
+        }
+      });
+    }
     handleChangeRoom(room);
   }
 
-  const handleJoinInvite = async () => {
+  async function handleJoinInvite() {
     const code = window.prompt('Enter room invite code:');
     if (!code || !code.trim()) return;
 
     try {
       await joinRoomWithInvite(code.trim());
-      if (onRoomJoined) await onRoomJoined();
+      if (onRoomJoined) {
+        await onRoomJoined();
+      }
     } catch (err) {
       console.error('Failed to join room:', err);
       window.alert(`Could not join room: ${err.message}`);
     }
-  };
+  }
 
   const footerUser = currentUser
     ? { username: currentUser.username || 'Guest', status: 'Online' }
     : { username: 'Guest', status: 'Offline' };
+
+  const activeRoomId = getRoomId(currentRoom);
 
   return (
     <aside
@@ -141,15 +177,14 @@ export default function Sidebar({
 
           <ul id="roomList">
             {rooms.map((room, index) => {
+              const roomId = getRoomId(room) || index;
               const isActive =
-                currentRoom &&
-                room.room_id !== undefined &&
-                currentRoom.room_id === room.room_id;
+                activeRoomId !== null && getRoomId(room) === activeRoomId;
 
               return (
                 <li
-                  onClick={() => handleChangeRoom(room)}
-                  key={room.room_id || index}
+                  onClick={() => selectRoom(room)}
+                  key={roomId}
                   className={`roomItem ${isActive ? 'dr-room-active' : ''}`}
                 >
                   <span className="dr-room-icon">&lt;/&gt;</span>
@@ -159,6 +194,14 @@ export default function Sidebar({
                       {room.description || 'Room chat'}
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    disabled={deletingId === getRoomId(room)}
+                    onClick={(e) => handleDeleteRoom(e, room)}
+                    title="Delete room"
+                  >
+                    {deletingId === getRoomId(room) ? '...' : 'Delete'}
+                  </button>
                 </li>
               );
             })}
@@ -178,10 +221,11 @@ export default function Sidebar({
             />
             <button
               type="submit"
+              disabled={busyCreate}
               className="dr-new-room-btn"
               title="Create new room"
             >
-              +
+              {busyCreate ? '...' : '+'}
             </button>
           </form>
 
