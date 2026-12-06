@@ -6,7 +6,7 @@
 
 const API_BASE_URL =
   import.meta.env.VITE_API_GATEWAY_URL || 'http://localhost:3000/api';
-const TOKEN_KEY = 'devrooms_token';
+const TOKEN_KEY = 'secret';
 
 export function getToken() {
   return localStorage.getItem(TOKEN_KEY);
@@ -78,19 +78,19 @@ export async function getHealth() {
 
 // --- Auth & User Routes ---
 
-export async function register({ username, email, password, role }) {
+export async function register({ username, password }) {
   const result = await apiFetch('/auth/register', {
     method: 'POST',
-    body: JSON.stringify({ username, email, password, role }),
+    body: JSON.stringify({ username, password }),
   });
   if (result?.token) setToken(result.token);
   return result;
 }
 
-export async function login({ username, email, password }) {
+export async function login({ username, password }) {
   const result = await apiFetch('/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ username, email, password }),
+    body: JSON.stringify({ username, password }),
   });
   if (result?.token) setToken(result.token);
   return result;

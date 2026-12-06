@@ -237,7 +237,7 @@ app.get('/api/auth/me', async (req, res) => {
 });
 
 app.post('/api/auth/register', async (req, res) => {
-  await forward(res, 'users', 'auth/register', {
+  await forward(res, 'users', '/auth/register', {
     method: 'POST',
     body: req.body,
   });

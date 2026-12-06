@@ -34,18 +34,6 @@ const openapiDoc = YAML.parse(
 );
 app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
 
-/**
-app.use((req, res, next) => {
-  if (req.path === '/health' || req.path.startsWith('/docs')) {
-    return next();
-  }
-  if (req.get('x-api-key') !== SERVICE_API_KEY) {
-    return res.status(401).json({ error: 'Invalid or missing x-api-key.' });
-  }
-  next();
-});
-*/
-
 // Validate type userId is a UUID
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -140,7 +128,7 @@ app.get('/health', (req, res) => {
  * Registers a new user account in PostgreSQL and returns the created profile + signed JWT.
  * Expected body: { username, email?, password, role? }
  */
-app.get('/auth/register', async (req, res, next) => {
+app.post('/auth/register', async (req, res, next) => {
   try {
     const { username, password } = req.body || {};
 
@@ -401,5 +389,5 @@ app.use((err, req, res, next) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`User Service listening on port ${PORT}`);
+  console.log(`user-service listening on port ${PORT}.`);
 });

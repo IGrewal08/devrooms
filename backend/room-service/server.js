@@ -21,6 +21,7 @@ const openapiDoc = YAML.parse(
 );
 app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
 
+/**
 app.use((req, res, next) => {
   if (req.path === '/health' || req.path.startsWith('/docs')) {
     return next();
@@ -30,6 +31,7 @@ app.use((req, res, next) => {
   }
   next();
 });
+*/
 
 const pool = createDbPool({
   database: process.env.ROOM_DB_NAME || 'room_db',

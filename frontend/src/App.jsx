@@ -23,188 +23,126 @@ function App() {
   const [roomMembers, setRoomMembers] = useState([]);
   const [latestSummary, setLatestSummary] = useState(null);
 
-  const [showAuthModal, setShowAuthModal] = useState(() => !getToken());
+  const [showAuthModal, setShowAuthModal] = useState(!getToken());
   const [authMode, setAuthMode] = useState('login');
-  const [authForm, setAuthForm] = useState({
-    username: '',
-    email: '',
-    password: '',
-  });
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
 
-  // Create socket connection on application load
-  useEffect(
-    () => {
-      // TODO ensure user is logged in
-      //if (!userLogin) return;
-
-      socket.connect();
-
-      // If the connection drops, rejoin the current room
-      socket.on('connect', () => {
-        if (currentRoom) {
-          socket.emit('room:join', { roomId: currentRoom.room_id });
-        }
-      });
-
-      // The owner kicked this user from a room
-      socket.on('room:removed', ({ roomId }) => {
-        if (currentRoom?.room_id === roomId) {
-          handleChangeRoom(null);
-        }
-      });
-
-      // disconnect on unmount
-      return () => {
-        socket.off('connect');
-        socket.off('room:removed');
-        socket.disconnect();
-      };
-    },
-    [
-      /** run on user login */
-    ],
-  );
-
   // Load initial rooms from backend API on mount
-  useEffect(() => {
-    async function fetchRooms() {
-      try {
-        const response = await fetch(`${API_URL}/api/rooms`);
-        const result = await response.json();
-
-        if (result.data && result.data.length > 0) {
-          setRooms(result.data);
-          setCurrentRoom(result.data[0]);
-        }
-      } catch (err) {
-        console.error('Failed to fetch rooms: ', err);
-      }
-    }
-    fetchRooms();
-  }, []);
-
-  // Event-driven workspace reload (used after login, register, or invite join)
-  const reloadWorkspace = useCallback(async () => {
+  async function loadWorkspace() {
     if (!getToken()) {
       setShowAuthModal(true);
       return;
     }
 
     try {
-      const userProfile = await getCurrentUser();
-      setCurrentUser(userProfile);
+      const user = await getCurrentUser();
+      setCurrentUser(user);
+      setShowAuthModal(false);
 
       const roomList = await getRooms();
-      setRooms(roomList);
-      setCurrentRoom((prev) => {
-        if (prev && roomList.some((r) => r.room_id === prev.room_id)) {
-          return prev;
-        }
-        return roomList[0] || null;
-      });
-      setShowAuthModal(false);
+      const list = Array.isArray(roomList) ? roomList : roomList?.rooms || [];
+      setRooms(list);
+      if (list.length > 0) {
+        setCurrentRoom(list[0] || null);
+      }
     } catch (err) {
-      console.error('Failed to initialize workspace:', err);
+      console.error('Failed to load workspace:', err);
       if (err.status === 401) {
         clearToken();
         setCurrentUser(null);
-        setRooms([]);
-        setCurrentRoom(null);
         setShowAuthModal(true);
       }
     }
+  }
+
+  // Run load workspace on token
+  useEffect(() => {
+    if (getToken()) {
+      loadWorkspace();
+    }
   }, []);
 
-  // Initial load on mount (all setState calls happen asynchronously after await)
+  // Create socket connection on application load
   useEffect(() => {
-    if (!getToken()) return;
-    let cancelled = false;
+    if (!currentUser) return;
 
-    async function init() {
-      try {
-        const userProfile = await getCurrentUser();
-        if (cancelled) return;
-        setCurrentUser(userProfile);
+    socket.connect();
 
-        const roomList = await getRooms();
-        if (cancelled) return;
-        setRooms(roomList);
-        setCurrentRoom((prev) => {
-          if (prev && roomList.some((r) => r.room_id === prev.room_id)) {
-            return prev;
-          }
-          return roomList[0] || null;
+    function handleConnect() {
+      if (currentRoom) {
+        socket.emit('room:join', {
+          roomId: currentRoom.id || currentRoom.room_id,
         });
-        setShowAuthModal(false);
-      } catch (err) {
-        if (cancelled) return;
-        console.error('Failed to initialize workspace:', err);
-        if (err.status === 401) {
-          clearToken();
-          setCurrentUser(null);
-          setRooms([]);
-          setCurrentRoom(null);
-          setShowAuthModal(true);
-        }
       }
     }
 
-    init();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    function handleRoomRemoved({ roomId }) {
+      const activeId = currentRoom?.id || currentRoom?.room_id;
+      if (activeId && activeId === roomId) {
+        setCurrentRoom(null);
+        setRoomMembers([]);
+        setLatestSummary(null);
+      }
+    }
 
-  const handleChangeRoom = (room) => {
+    // If the connection drops, rejoin the current room
+    socket.on('connect', handleConnect);
+    // The owner kicked this user from a room
+    socket.on('room:removed', handleRoomRemoved);
+
+    // disconnect on unmount
+    return () => {
+      socket.off('connect', handleConnect);
+      socket.off('room:removed', handleRoomRemoved);
+      socket.disconnect();
+    };
+  }, [currentUser, currentRoom]);
+
+  function handleChangeRoom(room) {
     setCurrentRoom(room);
     setRoomMembers([]);
     setLatestSummary(null);
-  };
+  }
 
-  const handleRoomCreated = (createdRoom) => {
+  function handleRoomCreated(createdRoom) {
     if (!createdRoom) return;
-    setRooms((prevRooms) => {
-      if (prevRooms.some((r) => r.room_id === createdRoom.room_id)) {
-        return prevRooms;
-      }
-      return [createdRoom, ...prevRooms];
-    });
+    setRooms([createdRoom, ...rooms]);
     setCurrentRoom(createdRoom);
     setRoomMembers([]);
     setLatestSummary(null);
-  };
+  }
 
-  const handleAuthSubmit = async (e) => {
+  async function handleAuthSubmit(e) {
     e.preventDefault();
     setAuthError('');
     setAuthBusy(true);
 
     try {
+      const payload = {
+        username: username.trim(),
+        password: password,
+      };
+
       if (authMode === 'register') {
-        await register({
-          username: authForm.username.trim(),
-          email: authForm.email.trim(),
-          password: authForm.password,
-        });
+        await register(payload);
       } else {
-        const payload = authForm.username.includes('@')
-          ? { email: authForm.username.trim(), password: authForm.password }
-          : { username: authForm.username.trim(), password: authForm.password };
         await login(payload);
       }
 
-      setAuthForm({ username: '', email: '', password: '' });
-      await reloadWorkspace();
+      setUsername('');
+      setPassword('');
+      await loadWorkspace();
     } catch (err) {
       setAuthError(err.message || 'Authentication failed.');
     } finally {
       setAuthBusy(false);
     }
-  };
+  }
 
-  const handleLogout = () => {
+  function handleLogout() {
     logout();
     setCurrentUser(null);
     setRooms([]);
@@ -212,7 +150,7 @@ function App() {
     setRoomMembers([]);
     setLatestSummary(null);
     setShowAuthModal(true);
-  };
+  }
 
   return (
     <div id="mainContainer">
@@ -222,7 +160,7 @@ function App() {
         currentUser={currentUser}
         handleChangeRoom={handleChangeRoom}
         onRoomCreated={handleRoomCreated}
-        onRoomJoined={reloadWorkspace}
+        onRoomJoined={loadWorkspace}
         onOpenSettings={() => setShowAuthModal(true)}
       />
       <ChatArea
@@ -300,46 +238,20 @@ function App() {
                 <input
                   type="text"
                   required
+                  value={username}
                   placeholder={
                     authMode === 'login' ? 'Username or email' : 'Username'
                   }
-                  value={authForm.username}
-                  onChange={(e) =>
-                    setAuthForm((prev) => ({
-                      ...prev,
-                      username: e.target.value,
-                    }))
-                  }
+                  onChange={(e) => setUsername(e.target.value)}
                   className="dr-search-box dr-search-input"
                 />
-
-                {authMode === 'register' && (
-                  <input
-                    type="email"
-                    required
-                    placeholder="Email"
-                    value={authForm.email}
-                    onChange={(e) =>
-                      setAuthForm((prev) => ({
-                        ...prev,
-                        email: e.target.value,
-                      }))
-                    }
-                    className="dr-search-box dr-search-input"
-                  />
-                )}
 
                 <input
                   type="password"
                   required
                   placeholder="Password"
-                  value={authForm.password}
-                  onChange={(e) =>
-                    setAuthForm((prev) => ({
-                      ...prev,
-                      password: e.target.value,
-                    }))
-                  }
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
                   className="dr-search-box dr-search-input"
                 />
 
@@ -370,7 +282,7 @@ function App() {
                   style={{ marginTop: 0 }}
                   onClick={() => {
                     setAuthError('');
-                    setAuthMode((m) => (m === 'login' ? 'register' : 'login'));
+                    setAuthMode(authMode === 'login' ? 'register' : 'login');
                   }}
                 >
                   {authMode === 'login'
