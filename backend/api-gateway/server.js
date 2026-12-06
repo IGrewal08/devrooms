@@ -189,8 +189,12 @@ async function saveAndBroadcast(io, roomId, userId, body) {
     if (status !== 201) {
       return { ok: false, error: data?.error ?? 'Failed to send message' };
     }
+
+    const message = data?.data || data;
     io.to(`room:${roomId}`).emit('chat:message', data);
-  } catch {
+    return { ok: true, message };
+  } catch (error) {
+    console.error('[saveAndBroadcast] Error:', err);
     return { ok: false, error: 'Failed to send message' };
   }
 }
