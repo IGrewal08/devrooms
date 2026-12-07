@@ -632,6 +632,7 @@ app.post('/invites/join', requireUser, async (req, res, next) => {
 
     const role = await client.query(
       'SELECT role FROM room_users WHERE room_id = $1 AND user_id = $2',
+      [roomId, req.userId],
     );
 
     await client.query('COMMIT');
@@ -639,6 +640,7 @@ app.post('/invites/join', requireUser, async (req, res, next) => {
       .status(201)
       .json({ roomId, role: role.rows[0]?.role || 'MEMBER' });
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error(`Issue joining room for user ${req.userId}`, err);
     err.exposeMessage = 'Failed to join room with invite';
     return next(err);
