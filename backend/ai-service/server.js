@@ -14,6 +14,8 @@ const PORT = process.env.AI_SERVICE_PORT || 4003;
 const ROOM_SERVICE_URL =
   process.env.ROOM_SERVICE_URL || 'http://localhost:4002';
 const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
+const WIKI_SERVICE_URL =
+  process.env.WIKI_SERVICE_URL || 'http://loaclhost:4004';
 
 const AI_MODEL =
   process.env.GROQ_MODEL || process.env.AI_MODEL || 'llama-3.3-70b-versatile';
@@ -127,57 +129,40 @@ async function lookupWikipediaTerm(term) {
     return { term: '', found: false, definition: 'Empty search term.' };
   }
 
-  const headers = {
-    Accept: 'application/json',
-    'User-Agent': 'DevRooms-AI-Service/1.0',
-  };
-
-  async function fetchRestSummary(title) {
-    const slug = encodeURIComponent(title.replace(/\s+/g, '_'));
-    const res = await fetchWithTimeout(
-      `https://en.wikipedia.org/api/rest_v1/page/summary/${slug}`,
-      { headers },
-    );
-    if (!res.ok) return null;
-    return res.json();
-  }
-
   try {
-    let data = await fetchRestSummary(cleanTerm);
+    const url = `${WIKI_SERVICE_URL}/wiki/summary/${encodeURIComponent(cleanTerm)}`;
+    const res = await fetch(url, {
+      headers: {
+        Accept: 'application/json',
+        'x-api-key': SERVICE_API_KEY,
+      },
+      signal: AbortSignal.timeout(8000),
+    });
 
-    if (!data || data.type === 'disambiguation' || !data.extract) {
-      const searchRes = await fetchWithTimeout(
-        `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(
-          `${cleanTerm} software`,
-        )}&limit=1&namespace=0&format=json`,
-        { headers },
-        8000,
-      );
-
-      if (searchRes.ok) {
-        const searchJson = await searchRes.json();
-        const bestTitle = searchJson?.[1]?.[0];
-        if (bestTitle) {
-          data = await fetchRestSummary(bestTitle);
-        }
-      }
-    }
-
-    if (!data || !data.extract) {
+    if (res.status === 404) {
       return {
         term: cleanTerm,
         found: false,
-        definition: `No Wikipedia summary found for "${cleanTerm}".`,
+        definition: `No wikipedia summary found for ${cleanTerm}`,
         url: null,
       };
     }
 
+    if (!res.ok) {
+      return {
+        term: cleanTerm,
+        found: false,
+        definition: `Wikipedia lookup unavailable for "${cleanTerm}"`,
+      };
+    }
+
+    const data = await res.json();
     return {
       term: cleanTerm,
       title: data.title || cleanTerm,
-      found: true,
-      definition: shortenDefinition(data.extract),
-      url: data.content_urls?.desktop?.page || null,
+      found: Boolean(data.found ?? data.definition),
+      definition: data.definition || '',
+      url: data.url || null,
     };
   } catch (err) {
     return {
