@@ -13,29 +13,26 @@ const app = express();
 const PORT = process.env.AI_SERVICE_PORT || 4003;
 const ROOM_SERVICE_URL =
   process.env.ROOM_SERVICE_URL || 'http://localhost:4002';
-const WIKI_SERVICE_URL =
-  process.env.WIKI_SERVICE_URL || 'http://localhost:4004';
 const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
 
 const AI_MODEL =
   process.env.GROQ_MODEL || process.env.AI_MODEL || 'llama-3.3-70b-versatile';
-const GROQ_API_KEY =
-  process.env.GROQ_API_KEY || process.env.OPENAI_API_KEY || '';
-const AI_MODE = String(process.env.AI_MODE || '').toLowerCase();
-const AI_MOCK =
-  AI_MODE === 'mock' ||
-  String(process.env.AI_MOCK || '').toLowerCase() === 'true';
 const AI_API_URL =
   process.env.AI_API_URL || 'https://api.groq.com/openai/v1/chat/completions';
 const AI_API_KEY = process.env.GROQ_API_KEY || process.env.OPENAI_API_KEY || '';
-
-const MAX_TOOL_CALLS = 5;
-const REQUEST_TIMEOUT_MS = 15000;
+const AI_MOCK =
+  String(process.env.AI_MODE || '').toLowerCase() === 'mock' ||
+  String(process.env.AI_MOCK || '').toLowerCase() === 'true';
 
 const groq = GROQ_API_KEY ? new Groq({ apiKey: GROQ_API_KEY }) : null;
 
+const MAX_TOOL_CALLS = 5;
+const REQUEST_TIMEOUT_MS = 15000;
+const MAX_ROOM_NAME_LEN = 120;
+
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '64kb' }));
+
 const pool = createDbPool({
   database: process.env.AI_DB_NAME || 'ai_db',
 });
@@ -54,7 +51,7 @@ app.get('/health', (req, res) => {
     service: 'ai-service',
     status: 'ok',
     port: Number(PORT),
-    mockMode: AI_MOCK || !GROQ_API_KEY,
+    mockMode: AI_MOCK || !AI_API_KEY,
     maxToolCalls: MAX_TOOL_CALLS,
   });
 });
@@ -70,6 +67,13 @@ app.use((req, res, next) => {
   next();
 });
 
+function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
+  return fetch(url, {
+    ...options,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+}
+
 /**
  * Tool 1: Fetch messages from room-service internal endpoint (with x-api-key).
  * room-service returns newest-first; reverse into chronological order for summarization.
@@ -78,7 +82,12 @@ async function getRoomMessages(roomId, limit = 50) {
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);
   const url = `${ROOM_SERVICE_URL}/internal/rooms/${encodeURIComponent(roomId)}/messages?limit=${safeLimit}`;
 
-  const response = await fetch(url);
+  const response = await fetchWithTimeout(url, {
+    headers: {
+      'x-api-key': SERVICE_API_KEY,
+    },
+  });
+
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
     throw new Error(`room-service returned ${response.status}: ${errText}`);
@@ -120,12 +129,12 @@ async function lookupWikipediaTerm(term) {
 
   const headers = {
     Accept: 'application/json',
-    'User-Agent': 'DevRooms-AI-Service/1.0 (TCSS460 DevRooms Project)',
+    'User-Agent': 'DevRooms-AI-Service/1.0',
   };
 
   async function fetchRestSummary(title) {
     const slug = encodeURIComponent(title.replace(/\s+/g, '_'));
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `https://en.wikipedia.org/api/rest_v1/page/summary/${slug}`,
       { headers },
     );
@@ -137,11 +146,12 @@ async function lookupWikipediaTerm(term) {
     let data = await fetchRestSummary(cleanTerm);
 
     if (!data || data.type === 'disambiguation' || !data.extract) {
-      const searchRes = await fetch(
+      const searchRes = await fetchWithTimeout(
         `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(
           `${cleanTerm} software`,
         )}&limit=1&namespace=0&format=json`,
         { headers },
+        8000,
       );
 
       if (searchRes.ok) {
@@ -192,7 +202,7 @@ const TOOL_SCHEMAS = [
       parameters: {
         type: 'object',
         properties: {
-          roomId: { type: 'string', description: 'The room UUID.' },
+          roomId: { type: 'string', description: 'The room ID.' },
           limit: {
             type: 'number',
             description: 'Maximum number of messages to fetch (default 50).',
@@ -213,8 +223,7 @@ const TOOL_SCHEMAS = [
         properties: {
           term: {
             type: 'string',
-            description:
-              'The technology term to look up (e.g., "PostgreSQL", "JWT", "React", "WebSocket").',
+            description: 'The technology term to look up.',
           },
         },
         required: ['term'],
@@ -261,7 +270,10 @@ function validateSummaryPayload(payload, fallbackDefinitions = []) {
     ? payload.points
         .filter((p) => p && typeof p.text === 'string' && p.text.trim())
         .map((p) => ({
-          label: typeof p.label === 'string' ? p.label.trim() : 'Note',
+          label:
+            typeof p.label === 'string' && p.label.trim()
+              ? p.label.trim()
+              : 'Note',
           text: p.text.trim(),
         }))
     : [];
@@ -318,17 +330,10 @@ function detectTechTerms(messages) {
   ];
 
   const combinedText = messages.map((m) => m.body || '').join(' ');
-  const found = [];
-
-  for (const term of knownTerms) {
+  return knownTerms.filter((term) => {
     const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`\\b${escaped}\\b`, 'i');
-    if (regex.test(combinedText) && !found.includes(term)) {
-      found.push(term);
-    }
-  }
-
-  return found;
+    return new RegExp(`\\b${escaped}\\b`, 'i').test(combinedText);
+  });
 }
 
 /**
@@ -336,25 +341,23 @@ function detectTechTerms(messages) {
  * without requiring a Groq API key.
  */
 async function runMockSummaryAgent(roomId, roomName = 'Room') {
-  let toolCallsUsed = 0;
+  const toolsUsed = [];
 
   // Tool Call #1: room-service
   const messages = await getRoomMessages(roomId, 50);
-  toolCallsUsed += 1;
+  toolsUsed.push('get_room_messages');
 
-  const techTerms = detectTechTerms(messages);
   const definitions = [];
-
   // Tool Calls #2..#5: Wikipedia REST API (strictly capped at 5 total tool calls)
-  for (const term of techTerms) {
-    if (toolCallsUsed >= MAX_TOOL_CALLS) break;
-    const result = await lookupWikipediaTerm(term);
-    toolCallsUsed += 1;
-    if (result.found) {
+  for (const term of detectTechTerms(messages)) {
+    if (toolsUsed.length >= MAX_TOOL_CALLS) break;
+    const wiki = await lookupWikipediaTerm(term);
+    toolsUsed.pushed('lookup_wikipedia_term');
+    if (wiki.found) {
       definitions.push({
-        term: result.title || result.term,
-        definition: result.definition,
-        url: result.url,
+        term: wiki.title || wiki.term,
+        definition: wiki.definition,
+        url: wiki.url,
       });
     }
   }
@@ -364,61 +367,39 @@ async function runMockSummaryAgent(roomId, roomName = 'Room') {
     day: 'numeric',
   });
 
-  if (messages.length === 0) {
-    return {
-      roomId,
-      title: 'Room summary',
-      roomName,
-      dateLabel,
-      summary: 'No messages were found in this room yet.',
-      points: [
-        { label: 'Status', text: 'No conversation history to summarize.' },
-      ],
-      definitions: [],
-      toolCallsUsed,
-      mock: true,
-      footerNote:
-        'Generated by DevAgent (Mock Mode) via room-service & Wikipedia API',
-    };
-  }
+  const rawDraft =
+    messages.length === 0
+      ? {
+          title: 'Room summary',
+          summary: 'No messages were found in this room yet.',
+          points: [{ label: 'Status', text: 'No conversation history yet.' }],
+          definitions: [],
+        }
+      : {
+          title: 'Room summary',
+          summary: `Summary of ${messages.length} messages in ${roomName}: ${messages
+            .slice(-3)
+            .map((m) => m.body)
+            .filter(Boolean)
+            .join(' ')}`,
+          points: [
+            {
+              label: 'Activity',
+              text: `Reviewed ${messages.length} message(s) in ${roomName}`,
+            },
+          ],
+          definitions,
+        };
 
-  const previewSnippets = messages
-    .slice(-3)
-    .map((m) => m.body)
-    .filter(Boolean);
-
-  const defSummaryClause =
-    definitions.length > 0
-      ? ` Mentioned technologies: ${definitions
-          .map((d) => `${d.term} (${d.definition})`)
-          .join(' ')}`
-      : '';
-
-  const points = [
-    {
-      label: 'Activity',
-      text: `Reviewed ${messages.length} message(s) in ${roomName}.`,
-    },
-    {
-      label: 'Recent focus',
-      text: previewSnippets.join(' | '),
-    },
-    ...definitions.map((d) => ({
-      label: `Term (${d.term})`,
-      text: d.definition,
-    })),
-  ];
+  const validated = validateSummaryPayload(rawDraft, definitions);
 
   return {
     roomId,
-    title: 'Room summary',
     roomName,
     dateLabel,
-    summary: `Summary of ${messages.length} messages in ${roomName}: ${previewSnippets.join(' ')}.${defSummaryClause}`,
-    points,
-    definitions,
-    toolCallsUsed,
-    mock: true,
+    ...validated,
+    toolsUsed,
+    aiGenerated: false,
     footerNote:
       'Generated by DevAgent (Mock Mode) via room-service & Wikipedia API',
   };
@@ -428,38 +409,35 @@ async function runMockSummaryAgent(roomId, roomName = 'Room') {
  * Live Groq tool-calling agent loop (strictly capped at MAX_TOOL_CALLS = 5).
  */
 async function runLiveSummaryAgent(roomId, roomName = 'Room') {
-  let toolCallsUsed = 0;
+  const toolsUsed = [];
   const lookedUpDefinitions = [];
 
-  const systemPrompt = `You are DevAgent, a concise developer collaboration assistant inside DevRooms.
-Your ONLY job is to summarize a chat room and inject short Wikipedia definitions for technologies mentioned in the messages.
+  const systemPrompt = `You are DevAgent. Summarize only facts present in room messages and definitions returned by tools; never invent information.
+Use at most ${MAX_TOOL_CALLS} tool calls total.
 Workflow:
-1. First call get_room_messages for roomId "${roomId}".
-2. Identify key technologies, frameworks, protocols, or tools mentioned in the messages.
-3. Call lookup_wikipedia_term for the most important mentioned technologies (strict total budget: ${MAX_TOOL_CALLS} tool calls including get_room_messages).
-4. Once you have the messages and definitions, return ONLY valid JSON matching this exact schema (no markdown fences):
+1. Call get_room_messages for "${roomId}".
+2. Call lookup_wikipedia_term for key technologies mentioned in messages.
+3. Return ONLY valid JSON (no markdown):
 {
   "title": "Room summary",
-  "summary": "Concise paragraph summarizing the chat with technology definitions naturally woven in.",
-  "points": [
-    { "label": "Focus", "text": "..." },
-    { "label": "Key discussion", "text": "..." },
-    { "label": "Next step", "text": "..." }
-  ],
-  "definitions": [
-    { "term": "Technology Name", "definition": "Short Wikipedia definition.", "url": "https://..." }
-  ]
+  "summary": "...",
+  "points": [{ "label": "Key point", "text": "..." }],
+  "definitions": [{ "term": "...", "definition": "...", "url": null }]
 }`;
 
   const conversation = [
     { role: 'system', content: systemPrompt },
     {
       role: 'user',
-      content: `Summarize room "${roomName}" (roomId: ${roomId}) and inject short Wikipedia definitions for any technologies mentioned.`,
+      content: `Summarize room "${roomName}" (${roomId}).`,
     },
   ];
 
-  async function callModel(includeTools = true) {
+  async function callModel(includeTools) {
+    if (!groq) {
+      throw new Error('GROQ_API_KEY is not configured.');
+    }
+
     const body = {
       model: AI_MODEL,
       messages: conversation,
@@ -471,64 +449,43 @@ Workflow:
       body.tool_choice = 'auto';
     }
 
-    const res = await fetch(AI_API_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${AI_API_KEY}`,
-      },
-      body: JSON.stringify(body),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`LLM API returned ${res.status}: ${errText}`);
-    }
-
-    const json = await res.json();
-    return json.choices?.[0]?.message;
+    return groq.chat.completions.create(body, { timeout: REQUEST_TIMEOUT_MS });
   }
 
-  let assistantMessage = await callModel(true);
+  let response = await callModel(conversation, true);
+  let assistantMessage = response.choices?.[0].message;
 
   // Tool loop strictly bounded to MAX_TOOL_CALLS (5)
   while (
-    assistantMessage?.tool_calls &&
-    assistantMessage.tool_calls.length > 0 &&
-    toolCallsUsed < MAX_TOOL_CALLS
+    assistantMessage?.tool_calls?.length > 0 &&
+    toolsUsed.length < MAX_TOOL_CALLS
   ) {
-    const remainingBudget = MAX_TOOL_CALLS - toolCallsUsed;
-    const callsToRun = assistantMessage.tool_calls.slice(0, remainingBudget);
+    const remainingBudget = MAX_TOOL_CALLS - toolsUsed.length;
+    const batch = assistantMessage.tool_calls.slice(0, remainingBudget);
 
     conversation.push({
       role: 'assistant',
       content: assistantMessage.content || null,
-      tool_calls: callsToRun,
+      tool_calls: batch,
     });
 
-    for (const toolCall of callsToRun) {
+    for (const call of batch) {
       let parsedArgs = {};
       try {
-        parsedArgs = JSON.parse(toolCall.function.arguments || '{}');
+        parsedArgs = JSON.parse(call.function.arguments || '{}');
       } catch {
         parsedArgs = {};
       }
 
       // Ensure roomId is always passed safely for Tool 1
-      if (
-        toolCall.function.name === 'get_room_messages' &&
-        !parsedArgs.roomId
-      ) {
+      if (call.function.name === 'get_room_messages' && !parsedArgs.roomId) {
         parsedArgs.roomId = roomId;
       }
 
-      const toolResult = await executeTool(toolCall.function.name, parsedArgs);
-      toolCallsUsed += 1;
+      const toolResult = await executeTool(call.function.name, parsedArgs);
+      toolsUsed.push(call.function.name);
 
-      if (
-        toolCall.function.name === 'lookup_wikipedia_term' &&
-        toolResult?.found
-      ) {
+      if (call.function.name === 'lookup_wikipedia_term' && toolResult?.found) {
         lookedUpDefinitions.push({
           term: toolResult.title || toolResult.term,
           definition: toolResult.definition,
@@ -538,14 +495,14 @@ Workflow:
 
       conversation.push({
         role: 'tool',
-        tool_call_id: toolCall.id,
-        name: toolCall.function.name,
+        tool_call_id: call.id,
+        name: call.function.name,
         content: JSON.stringify(toolResult),
       });
     }
 
     // If budget is exhausted, request final answer without tools
-    const canStillUseTools = toolCallsUsed < MAX_TOOL_CALLS;
+    const canStillUseTools = toolsUsed.length < MAX_TOOL_CALLS;
     if (!canStillUseTools) {
       conversation.push({
         role: 'user',
@@ -554,28 +511,18 @@ Workflow:
       });
     }
 
-    assistantMessage = await callModel(canStillUseTools);
+    response = await callModel(conversation, canStillUseTools);
+    assistantMessage = response.choices?.[0].message;
   }
 
-  const rawContent = String(assistantMessage?.content || '').trim();
-  const stripped = rawContent
+  const rawContent = String(assistantMessage?.content || '')
     .replace(/^```json\s*/i, '')
     .replace(/^```\s*/i, '')
     .replace(/```$/i, '')
     .trim();
 
-  let parsed = null;
-  try {
-    parsed = JSON.parse(stripped);
-  } catch {
-    parsed = {
-      title: 'Room summary',
-      summary: rawContent || 'Summary generated.',
-      points: [{ label: 'Summary', text: rawContent || 'Summary generated.' }],
-      definitions: lookedUpDefinitions,
-    };
-  }
-
+  let parsed = JSON.parse(rawContent);
+  const validated = validateSummaryPayload(parsed, lookedUpDefinitions);
   const dateLabel = new Date().toLocaleDateString('en-US', {
     month: 'long',
     day: 'numeric',
@@ -583,17 +530,11 @@ Workflow:
 
   return {
     roomId,
-    title: parsed.title || 'Room summary',
     roomName,
     dateLabel,
-    summary: parsed.summary || '',
-    points: Array.isArray(parsed.points) ? parsed.points : [],
-    definitions:
-      Array.isArray(parsed.definitions) && parsed.definitions.length > 0
-        ? parsed.definitions
-        : lookedUpDefinitions,
-    toolCallsUsed,
-    mock: false,
+    ...validated,
+    toolsUsed,
+    aiGenerated: true,
     footerNote: 'Generated by DevAgent via room-service & Wikipedia API',
   };
 }
@@ -619,23 +560,46 @@ async function handleCreateSummary(req, res) {
   const roomName =
     req.body?.roomName || req.body?.title || req.query?.roomName || 'Room';
 
-  if (!roomId) {
+  if (!roomId || typeof roomId !== 'string') {
     return res.status(400).json({ error: 'roomId is required.' });
+  }
+  if (String(roomName).length > MAX_ROOM_NAME_LEN) {
+    return res
+      .status(400)
+      .json({ error: `roomName exceeds ${MAX_ROOM_NAME_LEN} characters.` });
   }
 
   try {
-    const useMock = AI_MOCK || !AI_API_KEY;
-    const result = useMock
-      ? await runMockSummaryAgent(roomId, roomName)
-      : await runLiveSummaryAgent(roomId, roomName);
+    if (AI_MOCK || !AI_API_KEY) {
+      const mockResult = await runMockSummaryAgent(roomId, roomName);
+      return res.status(200).json(mockResult);
+    }
 
-    return res.status(200).json(result);
+    const liveResult = await runLiveSummaryAgent(roomId, roomName);
+    return res.status(200).json(liveResult);
   } catch (err) {
     console.error(`[ai-service] Error summarizing room ${roomId}:`, err);
-    return res.status(502).json({
-      error: 'Failed to generate room summary.',
-      details: err.message,
+    if (err.status === 429) {
+      return res.status(429).json({
+        error:
+          'AI assistant is currently rate-limited. Please try again shortly',
+      });
+    }
+  }
+
+  // additional graceful degradation when live AI fails
+  try {
+    const fallback = await runMockSummaryAgent(roomId, roomName);
+    return res.status(200).json({
+      ...fallback,
+      degraded: true,
+      footerNote:
+        'AI service temporarily unavailable; showing room summary without live LLM.',
     });
+  } catch {
+    return res
+      .status(503)
+      .json({ error: 'Ai summary service is currently unavailable.' });
   }
 }
 
