@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import './App.css';
+import Layout from './Layout';
 import Sidebar from './Sidebar';
 import ChatArea from './ChatArea';
 import RightPanel from './RightPanel';
+import RoomsPage from './RoomsPage';
+import AiAssistantPage from './AiAssistantPage';
 import {
   clearToken,
   getCurrentUser,
@@ -13,10 +17,10 @@ import {
   register,
 } from './api';
 import { socket } from './socket';
-const API_URL =
-  import.meta.env.VITE_API_GATEWAY_URL || 'http://localhost:3000/api';
 
 function App() {
+  const navigate = useNavigate();
+
   const [currentRoom, setCurrentRoom] = useState(null);
   const [rooms, setRooms] = useState([]);
   const [currentUser, setCurrentUser] = useState(null);
@@ -47,7 +51,7 @@ function App() {
       const list = Array.isArray(roomList) ? roomList : roomList?.rooms || [];
       setRooms(list);
       if (list.length > 0) {
-        setCurrentRoom(list[0] || null);
+        setCurrentRoom((prev) => prev || list[0] || null);
       }
     } catch (err) {
       console.error('Failed to load workspace:', err);
@@ -59,13 +63,40 @@ function App() {
     }
   }
 
-  // Run load workspace on token
-  useEffect(() => {
-    if (getToken()) {
-      loadWorkspace();
-    }
-  }, []);
+    // Run initial workspace load on mount when a token is present
+    useEffect(() => {
+        if (!getToken()) return;
+        let cancelled = false;
 
+        async function initWorkspace() {
+            try {
+                const user = await getCurrentUser();
+                if (cancelled) return;
+                setCurrentUser(user);
+                setShowAuthModal(false);
+
+                const roomList = await getRooms();
+                if (cancelled) return;
+                const list = Array.isArray(roomList) ? roomList : roomList?.rooms || [];
+                setRooms(list);
+                if (list.length > 0) {
+                    setCurrentRoom((prev) => prev || list[0] || null);
+                }
+            } catch (err) {
+                console.error('Failed to load workspace:', err);
+                if (!cancelled && err.status === 401) {
+                    clearToken();
+                    setCurrentUser(null);
+                    setShowAuthModal(true);
+                }
+            }
+        }
+
+        initWorkspace();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
   // Create socket connection on application load
   useEffect(() => {
     if (!currentUser) return;
@@ -108,12 +139,41 @@ function App() {
     setLatestSummary(null);
   }
 
+  function handleOpenRoomInWorkspace(room) {
+    const prevId = currentRoom?.id || currentRoom?.room_id;
+    const nextId = room?.id || room?.room_id;
+
+    if (prevId && prevId !== nextId) {
+      socket.emit('room:leave', { roomId: prevId });
+    }
+    if (nextId) {
+      socket.emit('room:join', { roomId: nextId });
+    }
+    handleChangeRoom(room);
+    navigate('/');
+  }
+
   function handleRoomCreated(createdRoom) {
     if (!createdRoom) return;
-    setRooms([createdRoom, ...rooms]);
+    setRooms((prev) => [createdRoom, ...prev]);
     setCurrentRoom(createdRoom);
     setRoomMembers([]);
     setLatestSummary(null);
+  }
+
+  function handleRoomUpdated(updatedRoom) {
+    if (!updatedRoom) return;
+    const updatedId = updatedRoom.id || updatedRoom.room_id;
+    setRooms((prev) =>
+      prev.map((r) =>
+        (r.id || r.room_id) === updatedId ? { ...r, ...updatedRoom } : r,
+      ),
+    );
+    setCurrentRoom((prev) =>
+      prev && (prev.id || prev.room_id) === updatedId
+        ? { ...prev, ...updatedRoom }
+        : prev,
+    );
   }
 
   function handleRoomDeleted(deleteRoomId) {
@@ -180,6 +240,76 @@ function App() {
   );
 
   return (
+    <Layout
+      currentUser={currentUser}
+      currentRoom={currentRoom}
+      onOpenSettings={() => setShowAuthModal(true)}
+    >
+      <Routes>
+        <Route
+          path="/"
+          element={
+            <div id="mainContainer">
+              <Sidebar
+                rooms={rooms}
+                currentRoom={currentRoom}
+                currentUser={currentUser}
+                handleChangeRoom={handleChangeRoom}
+                onRoomsLoaded={setRooms}
+                onRoomCreated={handleRoomCreated}
+                onRoomDeleted={handleRoomDeleted}
+                onRoomJoined={loadWorkspace}
+                onOpenSettings={() => setShowAuthModal(true)}
+              />
+              <ChatArea
+                currentRoom={currentRoom}
+                currentUser={currentUser}
+                roomMembers={roomMembers}
+                latestSummary={latestSummary}
+              />
+              <RightPanel
+                currentRoom={currentRoom}
+                onMembersLoaded={setRoomMembers}
+                onSummaryGenerated={setLatestSummary}
+              />
+            </div>
+          }
+        />
+
+        <Route
+          path="/rooms"
+          element={
+            <RoomsPage
+              rooms={rooms}
+              currentRoom={currentRoom}
+              currentUser={currentUser}
+              onOpenRoom={handleOpenRoomInWorkspace}
+              onRoomCreated={handleRoomCreated}
+              onRoomUpdated={handleRoomUpdated}
+              onRoomDeleted={handleRoomDeleted}
+              onRoomJoined={loadWorkspace}
+              onOpenAuth={() => setShowAuthModal(true)}
+            />
+          }
+        />
+
+        <Route
+          path="/assistant"
+          element={
+            <AiAssistantPage
+              rooms={rooms}
+              currentRoom={currentRoom}
+              currentUser={currentUser}
+              latestSummary={latestSummary}
+              onSummaryGenerated={setLatestSummary}
+              onOpenRoom={handleOpenRoomInWorkspace}
+              onOpenAuth={() => setShowAuthModal(true)}
+            />
+          }
+        />
+
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
     <div id="mainContainer">
       <Sidebar
         rooms={rooms}
@@ -326,7 +456,7 @@ function App() {
           </div>
         </div>
       )}
-    </div>
+    </Layout>
   );
 }
 

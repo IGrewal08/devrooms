@@ -224,3 +224,9 @@ export async function summarizeRoom(roomId, roomName = '') {
     body: JSON.stringify({ roomName }),
   });
 }
+
+// --- Wikipedia Wrapper Route ---
+
+export async function getWikiSummary(term) {
+    return apiFetch(`/wiki/summary/${encodeURIComponent(term.trim())}`);
+}
