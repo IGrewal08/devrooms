@@ -491,12 +491,40 @@ app.get('/api/rooms/:id/summary', (req, res) => {
   });
 });
 
-app.post('/api/rooms/:id/summary', (req, res) => {
-  forward(res, 'ai', `/rooms/${encodeURIComponent(req.params.id)}/summary`, {
-    method: 'POST',
-    body: req.body,
-    userId: req.userId,
-  });
+app.post('/api/rooms/:id/summary', async (req, res) => {
+  const { id } = req.params;
+  try {
+    const { status, data } = await callService(
+      'ai',
+      `/rooms/${encodeURIComponent(id)}/summary`,
+      {
+        method: 'POST',
+        body: req.body,
+        userId: req.userId,
+      },
+    );
+
+    if (status === 200 && data) {
+      const liveMessage = data.postedMessage || {
+        id: `summary-${Date.now()}`,
+        room_id: id,
+        poster_id: req.userId,
+        body: data.summary ? `[AI Summary] ${data.summary}` : '',
+        message: data.summary ? `[AI Summary] ${data.summary}` : '',
+        isAgent: true,
+        is_ai: true,
+        created_at: new Date().toISOString(),
+      };
+
+      io.to(`room:${id}`).emit('chat:message', liveMessage);
+    }
+
+    return res.status(status).json(data);
+  } catch {
+    return res
+      .status(502)
+      .json({ error: 'The API Gateway could not reach the AI service.' });
+  }
 });
 
 // ---------- Other ----------
