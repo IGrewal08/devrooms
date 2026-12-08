@@ -33,6 +33,7 @@ function App() {
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
+  const [appendChatMessageFn, setAppendChatMessageFn] = useState(null);
 
   // Load initial rooms from backend API on mount
   async function loadWorkspace() {
@@ -224,6 +225,20 @@ function App() {
     setShowAuthModal(true);
   }
 
+  // callback function runs on every mount
+  const handleRegisterAppendMessage = useCallback((fn) => {
+    setAppendChatMessageFn(() => fn);
+  }, []);
+
+  const handleSummaryPosted = useCallback(
+    (postedMessage) => {
+      if (postedMessage && appendChatMessageFn) {
+        appendChatMessageFn(postedMessage);
+      }
+    },
+    [appendChatMessageFn],
+  );
+
   return (
     <Layout
       currentUser={currentUser}
@@ -295,6 +310,32 @@ function App() {
 
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+    <div id="mainContainer">
+      <Sidebar
+        rooms={rooms}
+        currentRoom={currentRoom}
+        currentUser={currentUser}
+        handleChangeRoom={handleChangeRoom}
+        onRoomsLoaded={setRooms}
+        onRoomCreated={handleRoomCreated}
+        onRoomDeleted={handleRoomDeleted}
+        onRoomJoined={loadWorkspace}
+        onOpenSettings={() => setShowAuthModal(true)}
+      />
+      <ChatArea
+        currentRoom={currentRoom}
+        currentUser={currentUser}
+        roomMembers={roomMembers}
+        latestSummary={latestSummary}
+        onRegisterAppendMessage={handleRegisterAppendMessage}
+      />
+      <RightPanel
+        currentRoom={currentRoom}
+        currentUser={currentUser}
+        onMembersLoaded={setRoomMembers}
+        onSummaryGenerated={setLatestSummary}
+        onSummaryPosted={handleSummaryPosted}
+      />
 
       {showAuthModal && (
         <div

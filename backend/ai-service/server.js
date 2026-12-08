@@ -15,12 +15,10 @@ const ROOM_SERVICE_URL =
   process.env.ROOM_SERVICE_URL || 'http://localhost:4002';
 const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
 const WIKI_SERVICE_URL =
-  process.env.WIKI_SERVICE_URL || 'http://loaclhost:4004';
+  process.env.WIKI_SERVICE_URL || 'http://localhost:4004';
 
 const AI_MODEL =
   process.env.GROQ_MODEL || process.env.AI_MODEL || 'llama-3.3-70b-versatile';
-const AI_API_URL =
-  process.env.AI_API_URL || 'https://api.groq.com/openai/v1/chat/completions';
 const AI_API_KEY = process.env.GROQ_API_KEY || process.env.OPENAI_API_KEY || '';
 const AI_MOCK =
   String(process.env.AI_MODE || '').toLowerCase() === 'mock' ||
@@ -66,7 +64,7 @@ app.use((req, res, next) => {
   if (req.get('x-api-key') !== SERVICE_API_KEY) {
     return res.status(401).json({ error: 'Invalid or missing x-api-key.' });
   }
-  next();
+  return next();
 });
 
 function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
@@ -110,16 +108,6 @@ async function getRoomMessages(roomId, limit = 50) {
 }
 
 /**
- * Helper to keep Wikipedia extracts concise (1-2 sentences).
- */
-function shortenDefinition(text = '') {
-  const cleaned = String(text).replace(/\s+/g, ' ').trim();
-  if (!cleaned) return '';
-  const sentences = cleaned.match(/[^.!?]+[.!?]+/g) || [cleaned];
-  return sentences.slice(0, 2).join(' ').trim();
-}
-
-/**
  * Tool 2: Look up a short technology definition via Wikipedia REST API.
  * Falls back to OpenSearch if the direct page slug is missing or a disambiguation page.
  */
@@ -131,13 +119,16 @@ async function lookupWikipediaTerm(term) {
 
   try {
     const url = `${WIKI_SERVICE_URL}/wiki/summary/${encodeURIComponent(cleanTerm)}`;
-    const res = await fetch(url, {
-      headers: {
-        Accept: 'application/json',
-        'x-api-key': SERVICE_API_KEY,
+    const res = await fetchWithTimeout(
+      url,
+      {
+        headers: {
+          Accept: 'application/json',
+          'x-api-key': SERVICE_API_KEY,
+        },
       },
-      signal: AbortSignal.timeout(8000),
-    });
+      8000,
+    );
 
     if (res.status === 404) {
       return {
@@ -153,6 +144,7 @@ async function lookupWikipediaTerm(term) {
         term: cleanTerm,
         found: false,
         definition: `Wikipedia lookup unavailable for "${cleanTerm}"`,
+        url: null,
       };
     }
 
@@ -202,7 +194,7 @@ const TOOL_SCHEMAS = [
     function: {
       name: 'lookup_wikipedia_term',
       description:
-        'Look up a short definition of a technology, framework, protocol, or developer term from Wikipedia REST API.',
+        'Look up a short definition of a technology, framework, protocol, or developer term from Wikipedia.',
       parameters: {
         type: 'object',
         properties: {
@@ -328,16 +320,14 @@ function detectTechTerms(messages) {
 async function runMockSummaryAgent(roomId, roomName = 'Room') {
   const toolsUsed = [];
 
-  // Tool Call #1: room-service
   const messages = await getRoomMessages(roomId, 50);
   toolsUsed.push('get_room_messages');
 
   const definitions = [];
-  // Tool Calls #2..#5: Wikipedia REST API (strictly capped at 5 total tool calls)
   for (const term of detectTechTerms(messages)) {
     if (toolsUsed.length >= MAX_TOOL_CALLS) break;
     const wiki = await lookupWikipediaTerm(term);
-    toolsUsed.pushed('lookup_wikipedia_term');
+    toolsUsed.push('lookup_wikipedia_term');
     if (wiki.found) {
       definitions.push({
         term: wiki.title || wiki.term,
@@ -362,7 +352,7 @@ async function runMockSummaryAgent(roomId, roomName = 'Room') {
         }
       : {
           title: 'Room summary',
-          summary: `Summary of ${messages.length} messages in ${roomName}: ${messages
+          summary: `Key discussion in ${roomName} across ${messages.length} messages: ${messages
             .slice(-3)
             .map((m) => m.body)
             .filter(Boolean)
@@ -399,10 +389,8 @@ async function runLiveSummaryAgent(roomId, roomName = 'Room') {
 
   const systemPrompt = `You are DevAgent. Summarize only facts present in room messages and definitions returned by tools; never invent information.
 Use at most ${MAX_TOOL_CALLS} tool calls total.
-Workflow:
-1. Call get_room_messages for "${roomId}".
-2. Call lookup_wikipedia_term for key technologies mentioned in messages.
-3. Return ONLY valid JSON (no markdown):
+Call get_room_messages for "${roomId}" first, and call lookup_wikipedia_term for key technologies mentioned in messages.
+When finished calling tools, respond with ONLY a valid JSON object (no markdown fences):
 {
   "title": "Room summary",
   "summary": "...",
@@ -426,7 +414,7 @@ Workflow:
     const body = {
       model: AI_MODEL,
       messages: conversation,
-      temperature: 0.2,
+      temperature: 0.1,
     };
 
     if (includeTools) {
@@ -437,10 +425,9 @@ Workflow:
     return groq.chat.completions.create(body, { timeout: REQUEST_TIMEOUT_MS });
   }
 
-  let response = await callModel(conversation, true);
-  let assistantMessage = response.choices?.[0].message;
+  let response = await callModel(true);
+  let assistantMessage = response.choices?.[0]?.message;
 
-  // Tool loop strictly bounded to MAX_TOOL_CALLS (5)
   while (
     assistantMessage?.tool_calls?.length > 0 &&
     toolsUsed.length < MAX_TOOL_CALLS
@@ -455,19 +442,18 @@ Workflow:
     });
 
     for (const call of batch) {
-      let parsedArgs = {};
+      let args = {};
       try {
-        parsedArgs = JSON.parse(call.function.arguments || '{}');
+        args = JSON.parse(call.function.arguments || '{}');
       } catch {
-        parsedArgs = {};
+        args = {};
       }
 
-      // Ensure roomId is always passed safely for Tool 1
-      if (call.function.name === 'get_room_messages' && !parsedArgs.roomId) {
-        parsedArgs.roomId = roomId;
+      if (call.function.name === 'get_room_messages' && !args.roomId) {
+        args.roomId = roomId;
       }
 
-      const toolResult = await executeTool(call.function.name, parsedArgs);
+      const toolResult = await executeTool(call.function.name, args);
       toolsUsed.push(call.function.name);
 
       if (call.function.name === 'lookup_wikipedia_term' && toolResult?.found) {
@@ -486,18 +472,17 @@ Workflow:
       });
     }
 
-    // If budget is exhausted, request final answer without tools
-    const canStillUseTools = toolsUsed.length < MAX_TOOL_CALLS;
-    if (!canStillUseTools) {
+    const canContinueTools = toolsUsed.length < MAX_TOOL_CALLS;
+    if (!canContinueTools) {
       conversation.push({
         role: 'user',
         content:
-          'Tool call limit (5) reached. Produce the final JSON summary now using the gathered messages and Wikipedia definitions.',
+          'Tool call limit reached. Output only the final JSON summary object now.',
       });
     }
 
-    response = await callModel(conversation, canStillUseTools);
-    assistantMessage = response.choices?.[0].message;
+    response = await callModel(canContinueTools);
+    assistantMessage = response.choices?.[0]?.message;
   }
 
   const rawContent = String(assistantMessage?.content || '')
@@ -506,7 +491,7 @@ Workflow:
     .replace(/```$/i, '')
     .trim();
 
-  let parsed = JSON.parse(rawContent);
+  const parsed = JSON.parse(rawContent);
   const validated = validateSummaryPayload(parsed, lookedUpDefinitions);
   const dateLabel = new Date().toLocaleDateString('en-US', {
     month: 'long',
@@ -525,25 +510,114 @@ Workflow:
 }
 
 /**
- * GET /health
+ * Save summaries in ai db one per room
  */
-app.get('/health', (req, res) => {
-  res.status(200).json({
-    service: 'ai-service',
-    status: 'ok',
-    port: Number(PORT),
-    mockMode: AI_MOCK || !AI_API_KEY,
-    maxToolCalls: MAX_TOOL_CALLS,
-  });
+async function saveRoomSummary({ roomId, userId, content, modelUsed }) {
+  if (!roomId || typeof roomId !== 'string' || !roomId.trim()) {
+    throw new Error('Cannot save summary: roomId is required.');
+  }
+
+  const cleanRoomId = roomId.trim();
+  const creatorId = userId || cleanRoomId;
+  const summaryContent = String(content || '').trim();
+
+  const inserted = await pool.query(
+    `INSERT INTO summaries (
+       room_id, created_by, content, status, ai_model_used, generated_at
+     )
+     VALUES ($1, $2, $3, 'SUCCEEDED', $4, NOW())
+     RETURNING id, room_id, content, ai_model_used, generated_at`,
+    [cleanRoomId, creatorId, summaryContent, modelUsed || 'unknown'],
+  );
+
+  const summaryRow = inserted.rows[0];
+
+  await pool.query(
+    `INSERT INTO process_logs (
+       process_type, status, room_id, user_id, summary_id, completed_at
+     )
+     VALUES ('AI_SUMMARY', 'SUCCEEDED', $1, $2, $3, NOW())`,
+    [cleanRoomId, creatorId, summaryRow.id],
+  );
+
+  return summaryRow;
+}
+
+/**
+ * take summaries from ai-service and create a post in room messages
+ */
+async function postSummaryToRoomChat({ roomId, userId, summaryText }) {
+  if (!userId || !summaryText) return null;
+
+  const url = `${ROOM_SERVICE_URL}/internal/rooms/${encodeURIComponent(roomId)}/messages`;
+  const res = await fetchWithTimeout(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': SERVICE_API_KEY,
+        'x-user-id': String(userId),
+      },
+      body: JSON.stringify({
+        userId,
+        body: summaryText,
+        isAi: true,
+      }),
+    },
+    8000,
+  );
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `room-service internal message post failed (${res.status}): ${errText}`,
+    );
+  }
+
+  return res.json();
+}
+
+/**
+ * GET /rooms/:id/summary -> Fetch latest persisted summary without calling Groq
+ */
+app.get('/rooms/:id/summary', async (req, res) => {
+  const roomId = req.params.id;
+  try {
+    const result = await pool.query(
+      `SELECT id, room_id, content, ai_model_used, generated_at
+       FROM summaries
+       WHERE room_id = $1 AND status = 'SUCCEEDED'
+       ORDER BY generated_at DESC, created_at DESC
+       LIMIT 1`,
+      [roomId],
+    );
+
+    if (!result.rows[0]) {
+      return res.status(200).json({ roomId, summary: null });
+    }
+
+    const row = result.rows[0];
+    return res.status(200).json({
+      roomId,
+      summary: row.content,
+      aiGenerated: row.ai_model_used !== 'mock',
+      generatedAt: row.generated_at,
+    });
+  } catch (err) {
+    console.error('[ai-service] Error fetching summary:', err);
+    return res.status(503).json({ error: 'Failed to load room summary.' });
+  }
 });
 
 /**
- * Shared summary handler (no diagram routes).
+ * Shared summary handler
  */
 async function handleCreateSummary(req, res) {
   const roomId = req.params.id || req.body?.roomId;
   const roomName =
     req.body?.roomName || req.body?.title || req.query?.roomName || 'Room';
+  const userId = req.body?.userId || req.get('x-user-id') || null;
 
   if (!roomId || typeof roomId !== 'string') {
     return res.status(400).json({ error: 'roomId is required.' });
@@ -555,16 +629,35 @@ async function handleCreateSummary(req, res) {
   }
 
   try {
-    if (AI_MOCK || !AI_API_KEY) {
-      const mockResult = await runMockSummaryAgent(roomId, roomName);
-      return res.status(200).json(mockResult);
-    }
+    const summaryResult =
+      AI_MOCK || !AI_API_KEY
+        ? await runMockSummaryAgent(roomId, roomName)
+        : await runLiveSummaryAgent(roomId, roomName);
 
-    const liveResult = await runLiveSummaryAgent(roomId, roomName);
-    return res.status(200).json(liveResult);
+    const modelUsed = summaryResult.aiGenerated ? AI_MODEL : 'mock';
+    await saveRoomSummary({
+      roomId,
+      userId,
+      content: summaryResult.summary,
+      modelUsed,
+    });
+
+    const postedMessage = await postSummaryToRoomChat({
+      roomId,
+      userId,
+      summaryText: summaryResult.summary,
+    }).catch((err) => {
+      console.error('[ai-service] Failed to post summary to chat:', err);
+      return null;
+    });
+
+    return res.status(200).json({
+      ...summaryResult,
+      postedMessage,
+    });
   } catch (err) {
     console.error(`[ai-service] Error summarizing room ${roomId}:`, err);
-    if (err.status === 429) {
+    if (err?.status === 429) {
       return res.status(429).json({
         error:
           'AI assistant is currently rate-limited. Please try again shortly',
@@ -572,11 +665,31 @@ async function handleCreateSummary(req, res) {
     }
   }
 
-  // additional graceful degradation when live AI fails
+  // Graceful degradation when live AI fails (including 400 tool_use_failed)
   try {
     const fallback = await runMockSummaryAgent(roomId, roomName);
+    await saveRoomSummary(pool, {
+      roomId,
+      userId,
+      content: fallback.summary,
+      modelUsed: 'mock',
+    }).catch(() => {});
+
+    const postedMessage = await postSummaryToRoomChat({
+      roomId,
+      userId,
+      summaryText: fallback.summary,
+    }).catch((err) => {
+      console.error(
+        '[ai-service] Failed to post fallback summary to chat:',
+        err,
+      );
+      return null;
+    });
+
     return res.status(200).json({
       ...fallback,
+      postedMessage,
       degraded: true,
       footerNote:
         'AI service temporarily unavailable; showing room summary without live LLM.',
@@ -584,11 +697,10 @@ async function handleCreateSummary(req, res) {
   } catch {
     return res
       .status(503)
-      .json({ error: 'Ai summary service is currently unavailable.' });
+      .json({ error: 'AI summary service is currently unavailable.' });
   }
 }
 
-app.get('/rooms/:id/summary', handleCreateSummary);
 app.post('/rooms/:id/summary', handleCreateSummary);
 app.post('/rooms/:id/summaries', handleCreateSummary);
 app.post('/ai/rooms/:id/summary', handleCreateSummary);
