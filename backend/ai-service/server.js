@@ -26,7 +26,7 @@ const AI_MOCK =
   String(process.env.AI_MODE || '').toLowerCase() === 'mock' ||
   String(process.env.AI_MOCK || '').toLowerCase() === 'true';
 
-const groq = GROQ_API_KEY ? new Groq({ apiKey: GROQ_API_KEY }) : null;
+const groq = AI_API_KEY ? new Groq({ apiKey: AI_API_KEY }) : null;
 
 const MAX_TOOL_CALLS = 5;
 const REQUEST_TIMEOUT_MS = 15000;
