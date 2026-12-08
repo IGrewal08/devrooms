@@ -10,8 +10,6 @@ import MessageItem from './MessageItem';
 import ChatInputForm from './ChatInputForm';
 import { socket } from './socket';
 
-const API_URL = import.meta.env.VITE_GATEWAY_URL || 'http://localhost:3000';
-
 function getRoomId(room) {
   if (!room) return null;
   return room.id || room.room_id || null;
@@ -31,7 +29,6 @@ export default function ChatArea({
   currentRoom,
   currentUser,
   roomMembers = [],
-  latestSummary,
 }) {
   const [roomMessagesState, setRoomMessagesState] = useState({
     roomId: null,
@@ -133,7 +130,7 @@ export default function ChatArea({
     function onDeletedMessage(payload) {
       const deletedRoomId = payload?.roomId || payload?.room_id;
       const deletedMessageId = payload?.messageId || payload?.message_id;
-      if (deletedMessageId !== activeRoomId || !deletedMessageId) return;
+      if (deletedRoomId !== activeRoomId || !deletedMessageId) return;
 
       setRoomMessagesState((prev) => {
         if (prev.roomId !== activeRoomId) return prev;
@@ -161,38 +158,10 @@ export default function ChatArea({
   // Derive visible message stream + latest DevAgent summary card (avoids sync setState in effect)
   const messages = useMemo(() => {
     if (!activeRoomId) return [];
-
-    const baseMessages =
-      roomMessagesState.roomId === activeRoomId
-        ? roomMessagesState.items.slice(-50)
-        : [];
-
-    if (
-      latestSummary &&
-      (!latestSummary.roomId || latestSummary.roomId === activeRoomId)
-    ) {
-      const agentMessage = {
-        id: `agent-summary-${latestSummary.generatedAt || activeRoomId}`,
-        senderName: 'DevAgent',
-        isAgent: true,
-        content: latestSummary.summary || 'Here is your room summary:',
-        created_at: latestSummary.generatedAt || '',
-        summary: {
-          title: latestSummary.title || 'Room summary',
-          roomName: latestSummary.roomName || currentRoom.title || 'Room',
-          dateLabel: latestSummary.dateLabel || 'Today',
-          points: latestSummary.points || [],
-          definitions: latestSummary.definitions || [],
-          toolsUsed: latestSummary.toolsUsed || [],
-          aiGenerated: latestSummary.aiGenerated !== false,
-          footerNote: latestSummary.footerNote,
-        },
-      };
-      return [...baseMessages, agentMessage];
-    }
-
-    return baseMessages;
-  }, [activeRoomId, currentRoom, roomMessagesState, latestSummary]);
+    return roomMessagesState.roomId === activeRoomId
+      ? roomMessagesState.items.slice(-50)
+      : [];
+  }, [activeRoomId, roomMessagesState]);
 
   useEffect(() => {
     const el = chatLogRef.current;
