@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useRef } from 'react';
+import { useEffect, useState, useMemo, useRef, useCallback } from 'react';
 import './App.css';
 import {
   deleteRoomMessage,
@@ -101,7 +101,7 @@ export default function ChatArea({
           return { roomId: activeRoomId, items: [msg] };
         }
         const exists = prev.items.some((item) => getMessageId(item) === msgId);
-        if (exists) {
+        if (msgId && exists) {
           return prev;
         }
         return {

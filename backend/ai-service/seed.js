@@ -19,7 +19,7 @@ const sql = `
   END $$;
 
   DO $$ BEGIN
-    CREATE TYPE process_type AS ENUM ('AI_SUMMARY', 'AI_DIAGRAM', 'WEBSOCKET', 'CLIENT', 'SERVER');
+    CREATE TYPE process_type AS ENUM ('AI_SUMMARY', 'WEBSOCKET', 'CLIENT', 'SERVER');
   EXCEPTION
     WHEN duplicate_object THEN NULL;
   END $$;
@@ -39,20 +39,6 @@ const sql = `
 
   CREATE INDEX IF NOT EXISTS summaries_room_id_idx ON summaries (room_id);
 
-  CREATE TABLE IF NOT EXISTS diagrams (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    room_id UUID NOT NULL,
-    created_by UUID NOT NULL,
-    version INT NOT NULL,
-    mermaid_source TEXT,
-    status job_status NOT NULL DEFAULT 'PENDING',
-    ai_model_used VARCHAR(255) NOT NULL,
-    generated_at TIMESTAMP,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-  );
-
-  CREATE INDEX IF NOT EXISTS diagrams_room_version_idx ON diagrams (room_id, version);
-
   CREATE TABLE IF NOT EXISTS process_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     process_type process_type NOT NULL,
@@ -60,7 +46,6 @@ const sql = `
     room_id UUID,
     user_id UUID,
     summary_id UUID REFERENCES summaries(id) ON DELETE SET NULL,
-    diagram_id UUID REFERENCES diagrams(id) ON DELETE SET NULL,
     started_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     completed_at TIMESTAMP,
     error_message TEXT
@@ -118,36 +103,20 @@ async function seedAi() {
       ],
     );
 
-    const diagramRes = await client.query(
-      `INSERT INTO diagrams (
-         room_id, created_by, version, mermaid_source, status, ai_model_used, generated_at
-       )
-       VALUES ($1, $2, $3, $4, 'SUCCEEDED', $5, CURRENT_TIMESTAMP)
-       RETURNING id;`,
-      [
-        frontendRoomId,
-        userTwoId,
-        1,
-        'flowchart LR\n  Client -->|WS| Gateway[WebSocket Server]\n  Gateway --> Queue[(Job Queue)]\n  Queue --> Worker[AI Worker]',
-        'qwen3-32b',
-      ],
-    );
-
     await client.query(
       `INSERT INTO process_logs (
-         process_type, status, room_id, user_id, summary_id, diagram_id, completed_at
+         process_type, status, room_id, user_id, summary_id, completed_at
        )
        VALUES
-         ('AI_SUMMARY', 'SUCCEEDED', $1, $2, $3, NULL, CURRENT_TIMESTAMP),
-         ('AI_DIAGRAM', 'SUCCEEDED', $4, $5, NULL, $6, CURRENT_TIMESTAMP),
-         ('WEBSOCKET', 'RUNNING', $1, $2, NULL, NULL, NULL);`,
+         ('AI_SUMMARY', 'SUCCEEDED', $1, $2, $3, CURRENT_TIMESTAMP),
+         ('AI_SUMMARY', 'SUCCEEDED', $4, $5, NULL, CURRENT_TIMESTAMP),
+         ('WEBSOCKET', 'RUNNING', $1, $2, NULL, NULL);`,
       [
         initialRoomId,
         userOneId,
         summaryRes.rows[0].id,
         frontendRoomId,
         userTwoId,
-        diagramRes.rows[0].id,
       ],
     );
 

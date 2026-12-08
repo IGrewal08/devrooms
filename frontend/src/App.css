@@ -788,3 +788,34 @@
         display: none;
     }
 }
+.dr-defs-scroll {
+  margin-top: 8px;
+  max-height: 140px;
+  overflow-y: auto;
+  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dr-def-item {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.dr-def-term {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dr-def-link {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.dr-def-text {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.35;
+}

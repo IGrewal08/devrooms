@@ -130,8 +130,12 @@ export default function RightPanel({
           ...prev,
           [activeRoomId]: {
             roomId: activeRoomId,
+            summary: saved.summary,
+            definitions: Array.isArray(saved.definitions),
             aiGenerated: saved.aiGenerated !== false,
-            toolsUsed: Array.isArray(saved.toolsUsed) ? saved.toolsUsed : [],
+            toolsUsed: Array.isArray(saved.toolsUsed)
+              ? saved.toolsUsed
+              : prev[activeRoomId]?.toolsUed || [],
           },
         }));
       } catch (err) {
@@ -356,6 +360,7 @@ export default function RightPanel({
           isSummarizing ? 'Analyzing messages...' : 'Ready to collaborate'
         }
         currentSummary={currentSummaryText}
+        definitions={roomSummaryRecord?.definitions || []}
         toolsUsed={roomSummaryRecord?.toolsUsed || []}
         aiGenerated={Boolean(roomSummaryRecord?.aiGenerated)}
         hasSummary={Boolean(roomSummaryRecord?.summary)}
