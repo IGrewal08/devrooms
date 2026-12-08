@@ -675,6 +675,55 @@ app.get(
 );
 
 /**
+ * POST /internal/rooms/:id/messages
+ * allow microservice to create and add a message to a room
+ */
+app.post(
+  '/internal/rooms/:id/messages',
+  requireInternalAuth,
+  requireUser,
+  requireMember,
+  async (req, res, next) => {
+    const roomId = req.params.id;
+    const userId = req.body?.userId || req.body?.poster_id;
+    const body = String(req.body?.body || req.body?.message || '').trim();
+    const isAi = Boolean(req.body?.isAi ?? true);
+
+    if (!userId) {
+      return res.status(400).json({ error: 'userId is required.' });
+    }
+
+    if (!body) {
+      return res.status(400).json({ error: 'Message body is required.' });
+    }
+
+    try {
+      const formattedBody = isAi ? `[AI Summary] ${body}` : body;
+
+      const inserted = await pool.query(
+        `INSERT INTO messages (room_id, poster_id, message, created_at)
+         VALUES ($1, $2, $3, NOW())
+         RETURNING *`,
+        [roomId, userId, formattedBody],
+      );
+
+      const row = inserted.rows[0];
+      const messagePayload = {
+        ...row,
+        body: row.message,
+        isAgent: isAi,
+        is_ai: isAi,
+      };
+
+      return res.status(201).json(messagePayload);
+    } catch (err) {
+      console.error(`Issues creating messages for room ${req.params.id}`, err);
+      err.exposeMessage = 'Failed to create room messages';
+      return next(err);
+    }
+  },
+);
+/**
  * GET /internal/rooms/:id/members/:userId
  * ensures a membership check for other services
  */

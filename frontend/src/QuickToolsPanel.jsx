@@ -6,6 +6,7 @@
 export default function QuickToolsPanel({
   agentStatus = 'Ready to collaborate',
   currentSummary = 'No room summary generated yet.',
+  definitions = [],
   toolsUsed = [],
   aiGenerated = false,
   hasSummary = false,
@@ -43,6 +44,36 @@ export default function QuickToolsPanel({
             {hasSummary ? (aiGenerated ? ' · AI-generated' : ' · Summary') : ''}
           </div>
           <p className="dr-mini-summary-text">{currentSummary}</p>
+
+          {hasSummary &&
+            Array.isArray(definitions) &&
+            definitions.length > 0 && (
+              <div className="dr-defs-scroll">
+                {definitions.map((item, idx) => (
+                  <div
+                    key={`${item.term}-${idx}`}
+                    className="dr-def-item"
+                  >
+                    <div className="dr-def-term">
+                      {item.url ? (
+                        <a
+                          href={item.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="dr-def-link"
+                        >
+                          {item.term}
+                        </a>
+                      ) : (
+                        item.term
+                      )}
+                    </div>
+                    <p className="dr-def-text">{item.definition}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
           {hasSummary && Array.isArray(toolsUsed) && toolsUsed.length > 0 && (
             <p className="dr-member-role">
               How this answer was produced: {toolsUsed.join(', ')}
