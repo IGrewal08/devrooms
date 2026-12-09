@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import './App.css';
 import Layout from './Layout';
@@ -63,40 +63,41 @@ function App() {
     }
   }
 
-    // Run initial workspace load on mount when a token is present
-    useEffect(() => {
-        if (!getToken()) return;
-        let cancelled = false;
+  // Run initial workspace load on mount when a token is present
+  useEffect(() => {
+    if (!getToken()) return;
+    let cancelled = false;
 
-        async function initWorkspace() {
-            try {
-                const user = await getCurrentUser();
-                if (cancelled) return;
-                setCurrentUser(user);
-                setShowAuthModal(false);
+    async function initWorkspace() {
+      try {
+        const user = await getCurrentUser();
+        if (cancelled) return;
+        setCurrentUser(user);
+        setShowAuthModal(false);
 
-                const roomList = await getRooms();
-                if (cancelled) return;
-                const list = Array.isArray(roomList) ? roomList : roomList?.rooms || [];
-                setRooms(list);
-                if (list.length > 0) {
-                    setCurrentRoom((prev) => prev || list[0] || null);
-                }
-            } catch (err) {
-                console.error('Failed to load workspace:', err);
-                if (!cancelled && err.status === 401) {
-                    clearToken();
-                    setCurrentUser(null);
-                    setShowAuthModal(true);
-                }
-            }
+        const roomList = await getRooms();
+        if (cancelled) return;
+        const list = Array.isArray(roomList) ? roomList : roomList?.rooms || [];
+        setRooms(list);
+        if (list.length > 0) {
+          setCurrentRoom((prev) => prev || list[0] || null);
         }
+      } catch (err) {
+        console.error('Failed to load workspace:', err);
+        if (!cancelled && err.status === 401) {
+          clearToken();
+          setCurrentUser(null);
+          setShowAuthModal(true);
+        }
+      }
+    }
 
-        initWorkspace();
-        return () => {
-            cancelled = true;
-        };
-    }, []);
+    initWorkspace();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Create socket connection on application load
   useEffect(() => {
     if (!currentUser) return;
@@ -259,18 +260,19 @@ function App() {
                 onRoomCreated={handleRoomCreated}
                 onRoomDeleted={handleRoomDeleted}
                 onRoomJoined={loadWorkspace}
-                onOpenSettings={() => setShowAuthModal(true)}
               />
               <ChatArea
                 currentRoom={currentRoom}
                 currentUser={currentUser}
                 roomMembers={roomMembers}
-                latestSummary={latestSummary}
+                onRegisterAppendMessage={handleRegisterAppendMessage}
               />
               <RightPanel
                 currentRoom={currentRoom}
+                currentUser={currentUser}
                 onMembersLoaded={setRoomMembers}
                 onSummaryGenerated={setLatestSummary}
+                onSummaryPosted={handleSummaryPosted}
               />
             </div>
           }
@@ -308,34 +310,16 @@ function App() {
           }
         />
 
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route
+          path="*"
+          element={
+            <Navigate
+              to="/"
+              replace
+            />
+          }
+        />
       </Routes>
-    <div id="mainContainer">
-      <Sidebar
-        rooms={rooms}
-        currentRoom={currentRoom}
-        currentUser={currentUser}
-        handleChangeRoom={handleChangeRoom}
-        onRoomsLoaded={setRooms}
-        onRoomCreated={handleRoomCreated}
-        onRoomDeleted={handleRoomDeleted}
-        onRoomJoined={loadWorkspace}
-        onOpenSettings={() => setShowAuthModal(true)}
-      />
-      <ChatArea
-        currentRoom={currentRoom}
-        currentUser={currentUser}
-        roomMembers={roomMembers}
-        latestSummary={latestSummary}
-        onRegisterAppendMessage={handleRegisterAppendMessage}
-      />
-      <RightPanel
-        currentRoom={currentRoom}
-        currentUser={currentUser}
-        onMembersLoaded={setRoomMembers}
-        onSummaryGenerated={setLatestSummary}
-        onSummaryPosted={handleSummaryPosted}
-      />
 
       {showAuthModal && (
         <div

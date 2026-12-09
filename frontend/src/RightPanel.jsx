@@ -2,9 +2,13 @@ import { useEffect, useState, useMemo } from 'react';
 import './App.css';
 import RoomMembersList from './RoomMembersList';
 import QuickToolsPanel from './QuickToolsPanel';
-import { createRoomInvite, getRoomMembers, summarizeRoom } from './api';
+import {
+  createRoomInvite,
+  getRoomMembers,
+  getRoomSummary,
+  summarizeRoom,
+} from './api';
 import { socket } from './socket';
-import { act } from 'react';
 
 const DEFAULT_SUMMARY_TEXT =
   'Click "Summarize room" to generate an AI summary with Wikipedia tech definitions.';
@@ -12,15 +16,8 @@ const DEFAULT_SUMMARY_TEXT =
 const NO_ROOM_SUMMARY_TEXT =
   'Select a room to view or generate a room summary.';
 
-function getRoomId(room) {
-  if (!room) return null;
-  return room.id || room.room_id || null;
-}
-
-function getUserId(user) {
-  if (!user) return null;
-  return user.user_id || user.id || user.sub || null;
-}
+const getRoomId = (room) => room?.id || room?.room_id || null;
+const getUserId = (user) => user?.user_id || user?.id || user?.sub || null;
 
 function normalizeMembers(raw) {
   if (Array.isArray(raw)) return raw;
@@ -40,6 +37,7 @@ export default function RightPanel({
   messages = [],
   onMembersLoaded,
   onSummaryGenerated,
+  onSummaryPosted,
 }) {
   const [membersState, setMembersState] = useState({
     roomId: null,
@@ -62,13 +60,11 @@ export default function RightPanel({
 
     let cancelled = false;
 
-    async function fetchMembers() {
-      try {
-        const res = await getRoomMembers(activeRoomId);
+    getRoomMembers(activeRoomId)
+      .then((res) => {
         if (cancelled) return;
 
-        const rawList = normalizeMembers(res);
-        const mapped = rawList.map((m) => {
+        const mapped = normalizeMembers(res).map((m) => {
           const id = getUserId(m);
           const isSelf =
             Boolean(currentUserId) &&
@@ -83,12 +79,11 @@ export default function RightPanel({
               m.name ||
               (isSelf ? currentUser?.username : null) ||
               'User',
-            subtitle: m.role || (isSelf ? 'Member' : 'Room member'),
+            subtitle: m.role || 'Room member',
             online: m.online !== false ? true : isSelf,
           };
         });
 
-        // Ensure currentUser appears in the room list once joined/viewing
         if (
           currentUserId &&
           !mapped.some((m) => String(m.id) === String(currentUserId))
@@ -103,27 +98,22 @@ export default function RightPanel({
         }
 
         setMembersState({ roomId: activeRoomId, list: mapped });
-        if (onMembersLoaded) {
-          onMembersLoaded(mapped);
-        }
-      } catch (err) {
-        console.error('Failed to fetch room members:', err);
-      }
-    }
+        onMembersLoaded?.(mapped);
+      })
+      .catch((err) => console.error('Failed to fetch room members:', err));
 
-    fetchMembers();
     return () => {
       cancelled = true;
     };
   }, [activeRoomId, currentUser, currentUserId, onMembersLoaded]);
 
+  // load persistent summary for the active room
   useEffect(() => {
     if (!activeRoomId) return;
     let cancelled = false;
 
-    async function loadSavedSummary() {
-      try {
-        const saved = await getRoomSummary(activeRoomId);
+    getRoomSummary(activeRoomId)
+      .then((saved) => {
         if (cancelled || !saved?.summary) return;
 
         setSummaryByRoom((prev) => ({
@@ -131,19 +121,16 @@ export default function RightPanel({
           [activeRoomId]: {
             roomId: activeRoomId,
             summary: saved.summary,
-            definitions: Array.isArray(saved.definitions),
+            definitions: Array.isArray(saved.definitions)
+              ? saved.definitions
+              : [],
             aiGenerated: saved.aiGenerated !== false,
-            toolsUsed: Array.isArray(saved.toolsUsed)
-              ? saved.toolsUsed
-              : prev[activeRoomId]?.toolsUed || [],
+            toolsUsed: Array.isArray(saved.toolsUsed) ? saved.toolsUsed : [],
           },
         }));
-      } catch (err) {
-        console.error('Failed to load room summary:', err);
-      }
-    }
+      })
+      .catch((err) => console.error('Failed to load room summary:', err));
 
-    loadSavedSummary();
     return () => {
       cancelled = true;
     };
@@ -172,9 +159,7 @@ export default function RightPanel({
       );
 
       if (onlineIds.size === 0) return;
-      if (currentUserId) {
-        onlineIds.add(String(currentUserId));
-      }
+      if (currentUserId) onlineIds.add(String(currentUserId));
 
       setMembersState((prev) => {
         if (prev.roomId !== activeRoomId) return prev;
@@ -182,41 +167,34 @@ export default function RightPanel({
           roomId: activeRoomId,
           list: prev.list.map((member) => {
             const id = String(getUserId(member) || '');
-            return {
-              ...member,
-              online: id ? onlineIds.has(id) : true,
-            };
+            return { ...member, online: id ? onlineIds.has(id) : true };
           }),
         };
       });
     }
 
     socket.on('room:presence', onPresenceUpdate);
-    return () => {
-      socket.off('room:presence', onPresenceUpdate);
-    };
+    return () => socket.off('room:presence', onPresenceUpdate);
   }, [activeRoomId, currentUserId]);
 
+  // get active users for members list
   const activeUsers =
     hasActiveRoom && membersState.roomId === activeRoomId
       ? membersState.list
       : [];
 
   const filteredUsers = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return activeUsers;
+    if (!query) return activeUsers;
     return activeUsers.filter((user) => {
       const label =
         typeof user === 'string' ? user : user.name || user.username || '';
-      return label.toLowerCase().includes(q);
+      return label.toLowerCase().includes(query);
     });
-  }, [activeUsers, searchQuery]);
+  }, [activeUsers, query]);
 
   // Search within the 50 messages currently loaded in chat
   const matchingMessages = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q || !hasActiveRoom) return [];
-
+    if (!query || !hasActiveRoom) return [];
     return messages
       .slice(-50)
       .filter((msg) => {
@@ -227,10 +205,10 @@ export default function RightPanel({
         const sender = String(
           msg.senderName || msg.username || '',
         ).toLowerCase();
-        return body.includes(q) || sender.includes(q);
+        return body.includes(query) || sender.includes(query);
       })
       .slice(-10);
-  }, [messages, searchQuery, hasActiveRoom]);
+  }, [messages, query, hasActiveRoom]);
 
   const roomSummaryRecord = activeRoomId
     ? summaryByRoom[activeRoomId] || null
@@ -246,15 +224,18 @@ export default function RightPanel({
 
     setIsSummarizing(true);
     try {
-      const result = await summarizeRoom(
-        activeRoomId,
-        currentRoom?.title || 'Room',
-      );
+      const result = await summarizeRoom(activeRoomId, {
+        roomName: currentRoom?.title || 'Room',
+        userId: currentUserId,
+      });
 
       const enriched = {
         ...result,
         roomId: activeRoomId,
         generatedAt: new Date().toISOString(),
+        definitions: Array.isArray(result?.definitions)
+          ? result.definitions
+          : [],
         aiGenerated: result?.aiGenerated !== false,
         toolsUsed: Array.isArray(result?.toolsUsed) ? result.toolsUsed : [],
       };
@@ -264,8 +245,9 @@ export default function RightPanel({
         [activeRoomId]: enriched,
       }));
 
-      if (onSummaryGenerated) {
-        onSummaryGenerated(enriched);
+      onSummaryGenerated?.(enriched);
+      if (result?.postedMessage) {
+        onSummaryPosted?.(result.postedMessage);
       }
     } catch (err) {
       console.error('Failed to summarize room:', err);
@@ -274,6 +256,7 @@ export default function RightPanel({
         [activeRoomId]: {
           ...(prev[activeRoomId] || {}),
           summary: `Summary failed: ${err.message}`,
+          definitions: [],
           aiGenerated: false,
           toolsUsed: [],
         },

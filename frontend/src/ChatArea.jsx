@@ -11,13 +11,11 @@ import ChatInputForm from './ChatInputForm';
 import { socket } from './socket';
 
 function getRoomId(room) {
-  if (!room) return null;
-  return room.id || room.room_id || null;
+  return room?.id || room?.room_id || null;
 }
 
 function getMessageId(msg) {
-  if (!msg) return null;
-  return msg.id || msg.message_id || null;
+  return msg?.id || msg?.message_id || null;
 }
 
 /**
@@ -29,6 +27,7 @@ export default function ChatArea({
   currentRoom,
   currentUser,
   roomMembers = [],
+  onRegisterAppendMessage,
 }) {
   const [roomMessagesState, setRoomMessagesState] = useState({
     roomId: null,
@@ -44,11 +43,9 @@ export default function ChatArea({
   // Map user UUIDs to usernames so messages render readable sender names
   const usernameById = useMemo(() => {
     const map = {};
-    if (currentUser) {
-      const myId = currentUser.user_id || currentUser.id;
-      if (myId && currentUser.username) {
-        map[myId] = currentUser.username;
-      }
+    const myId = currentUser?.user_id || currentUser?.id;
+    if (myId && currentUser?.username) {
+      map[myId] = currentUser.username;
     }
     for (const member of roomMembers) {
       const id = member.user_id || member.id;
@@ -57,6 +54,34 @@ export default function ChatArea({
     }
     return map;
   }, [currentUser, roomMembers]);
+
+  const appendMessage = useCallback(
+    (msg) => {
+      if (!msg || !activeRoomId) return;
+      const msgRoomId = String(msg.room_id || msg.roomId || activeRoomId);
+      if (msgRoomId !== String(activeRoomId)) return;
+
+      const msgId = getMessageId(msg);
+      setRoomMessagesState((prev) => {
+        const current = prev.roomId === activeRoomId ? prev.items : [];
+        if (msgId && current.some((item) => getMessageId(item) === msgId)) {
+          return { roomId: activeRoomId, items: current.slice(-50) };
+        }
+        return {
+          roomId: activeRoomId,
+          items: [...current, msg].slice(-50),
+        };
+      });
+    },
+    [activeRoomId],
+  );
+
+  // on AI summaries update chat area to display for that active room
+  useEffect(() => {
+    if (!onRegisterAppendMessage) return;
+    onRegisterAppendMessage(appendMessage);
+    return () => onRegisterAppendMessage(null);
+  }, [onRegisterAppendMessage, appendMessage]);
 
   // Fetch messages via api-gateway whenever the selected room changes
   useEffect(() => {
@@ -91,26 +116,6 @@ export default function ChatArea({
   useEffect(() => {
     if (!activeRoomId) return;
 
-    function onNewMessage(msg) {
-      const msgRoomId = msg.room_id || msg.roomId;
-      if (msgRoomId !== activeRoomId) return;
-
-      const msgId = getMessageId(msg);
-      setRoomMessagesState((prev) => {
-        if (prev.roomId !== activeRoomId) {
-          return { roomId: activeRoomId, items: [msg] };
-        }
-        const exists = prev.items.some((item) => getMessageId(item) === msgId);
-        if (msgId && exists) {
-          return prev;
-        }
-        return {
-          roomId: activeRoomId,
-          items: [...prev.items, msg].slice(-50),
-        };
-      });
-    }
-
     function onUpdatedMessage(msg) {
       const msgRoomId = msg.room_id || msg.roomId;
       if (msgRoomId !== activeRoomId) return;
@@ -143,30 +148,26 @@ export default function ChatArea({
       });
     }
 
-    // socket emits to backend
-    socket.on('chat:message', onNewMessage);
+    socket.on('chat:message', appendMessage);
     socket.on('chat:message:updated', onUpdatedMessage);
     socket.on('chat:message:deleted', onDeletedMessage);
 
     return () => {
-      socket.off('chat:message', onNewMessage);
-      socket.off('chat:message:upload', onUpdatedMessage);
+      socket.off('chat:message', appendMessage);
+      socket.off('chat:message:updated', onUpdatedMessage);
       socket.off('chat:message:deleted', onDeletedMessage);
     };
-  }, [activeRoomId]);
+  }, [activeRoomId, appendMessage]);
 
   // Derive visible message stream + latest DevAgent summary card (avoids sync setState in effect)
   const messages = useMemo(() => {
-    if (!activeRoomId) return [];
-    return roomMessagesState.roomId === activeRoomId
-      ? roomMessagesState.items.slice(-50)
-      : [];
+    if (!activeRoomId || roomMessagesState.roomId !== activeRoomId) return [];
+    return roomMessagesState.items.slice(-50);
   }, [activeRoomId, roomMessagesState]);
 
   useEffect(() => {
     const el = chatLogRef.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
+    if (el) el.scrollTop = el.scrollHeight;
   }, [messages.length, activeRoomId]);
 
   // Send through the socket. The sender receives their own message through the broadcast.
@@ -179,23 +180,7 @@ export default function ChatArea({
     try {
       const savedMessage = await postRoomMessage(activeRoomId, trimmed);
       setInputText('');
-
-      if (savedMessage) {
-        const savedId = getMessageId(savedMessage);
-        setRoomMessagesState((prev) => {
-          const currentItems = prev.roomId === activeRoomId ? prev.items : [];
-          const exists = currentItems.some(
-            (item) => getMessageId(item) === savedId,
-          );
-          if (exists) {
-            return { roomId: activeRoomId, items: currentItems.slice(-50) };
-          }
-          return {
-            roomId: activeRoomId,
-            items: [...currentItems, savedMessage].slice(-50),
-          };
-        });
-      }
+      appendMessage(savedMessage);
     } catch (err) {
       console.error('Error posting message:', err);
       window.alert(`Could not send message: ${err.message}`);
@@ -206,21 +191,18 @@ export default function ChatArea({
 
   async function handleEditMessage(message, nextBody) {
     const msgId = getMessageId(message);
-    if (!activeRoomId || !msgId || !nextBody || !nextBody.trim()) return;
+    const trimmed = nextBody?.trim();
+    if (!activeRoomId || !msgId || !trimmed) return;
 
     try {
-      const updated = await updateRoomMessage(
-        activeRoomId,
-        msgId,
-        nextBody.trim(),
-      );
+      const updated = await updateRoomMessage(activeRoomId, msgId, trimmed);
       setRoomMessagesState((prev) => {
         if (prev.roomId !== activeRoomId) return prev;
         return {
           roomId: activeRoomId,
           items: prev.items.map((item) =>
             getMessageId(item) === msgId
-              ? updated || { ...item, body: nextBody.trim() }
+              ? updated || { ...item, body: trimmed }
               : item,
           ),
         };
@@ -272,20 +254,6 @@ export default function ChatArea({
           </div>
         </div>
         <div className="dr-room-header-actions">
-          <button
-            type="button"
-            className="dr-icon-btn"
-            title="Pinned items"
-          >
-            📌
-          </button>
-          <button
-            type="button"
-            className="dr-icon-btn"
-            title="Notifications"
-          >
-            🔔
-          </button>
           <button
             type="button"
             className="dr-icon-btn"

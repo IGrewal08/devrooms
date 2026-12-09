@@ -148,16 +148,6 @@ export default function Sidebar({
       id="panel"
       className="dr-sidebar"
     >
-      {/* Brand header matching Figma: DevRooms BETA */}
-      <div
-        id="title"
-        className="dr-brand-header"
-      >
-        <div className="dr-brand-logo">D</div>
-        <h1 className="dr-brand-title">DevRooms</h1>
-        <span className="dr-beta-badge">BETA</span>
-      </div>
-
       <div id="sidebarMain">
         {/* Workspace selector card */}
         <div className="section dr-workspace-card">
