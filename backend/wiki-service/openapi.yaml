@@ -7,14 +7,17 @@ info:
   description: Internal integration microservice wrapping the Wikipedia REST and OpenSearch APIs.
   license:
     name: MIT
+
 servers:
   - url: http://localhost:4004
     description: Local wiki-service
+
 tags:
   - name: Health
     description: Service health check
   - name: Wikipedia
     description: External Wikipedia API wrapper endpoints
+
 paths:
   /health:
     get:
@@ -27,17 +30,8 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  status:
-                    type: string
-                    example: ok
-                  service:
-                    type: string
-                    example: wiki-service
-                  port:
-                    type: integer
-                    example: 4004
+                $ref: '#/components/schemas/HealthResponse'
+
   /wiki/summary/{term}:
     get:
       tags: [Wikipedia]
@@ -52,6 +46,8 @@ paths:
           description: Technology or topic name to look up
           schema:
             type: string
+            minLength: 1
+            maxLength: 100
             example: WebSocket
       responses:
         '200':
@@ -84,6 +80,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
   /wiki/search:
     get:
       tags: [Wikipedia]
@@ -98,6 +95,8 @@ paths:
           description: Search query
           schema:
             type: string
+            minLength: 1
+            maxLength: 100
             example: PostgreSQL
         - name: limit
           in: query
@@ -105,6 +104,8 @@ paths:
           description: Max number of results (1-10)
           schema:
             type: integer
+            minimum: 1
+            maximum: 10
             default: 5
       responses:
         '200':
@@ -112,20 +113,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  query:
-                    type: string
-                  results:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        title:
-                          type: string
-                        url:
-                          type: string
-                          nullable: true
+                $ref: '#/components/schemas/WikiSearchResponse'
         '400':
           description: Missing or invalid query
           content:
@@ -144,13 +132,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
 components:
   securitySchemes:
     ApiKeyAuth:
       type: apiKey
       in: header
       name: x-api-key
+
   schemas:
+    HealthResponse:
+      type: object
+      required: [status, service, port]
+      properties:
+        status:
+          type: string
+          example: ok
+        service:
+          type: string
+          example: wiki-service
+        port:
+          type: integer
+          example: 4004
+
     WikiDefinition:
       type: object
       required: [term, title, found, definition]
@@ -170,7 +174,32 @@ components:
         url:
           type: string
           nullable: true
-          example: https://en.wikipedia.org/wiki/WebSocket
+          example: 'https://en.wikipedia.org/wiki/WebSocket'
+
+    WikiSearchResultItem:
+      type: object
+      required: [title]
+      properties:
+        title:
+          type: string
+          example: PostgreSQL
+        url:
+          type: string
+          nullable: true
+          example: 'https://en.wikipedia.org/wiki/PostgreSQL'
+
+    WikiSearchResponse:
+      type: object
+      required: [query, results]
+      properties:
+        query:
+          type: string
+          example: PostgreSQL
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/WikiSearchResultItem'
+
     ErrorResponse:
       type: object
       required: [error]
