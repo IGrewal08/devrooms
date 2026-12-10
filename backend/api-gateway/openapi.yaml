@@ -4,61 +4,94 @@ openapi: 3.0.3
 info:
   title: DevRooms API Gateway
   version: 1.0.0
-  description: Complete public REST API specification for DevRooms. All client requests enter through the API Gateway.
+  description: >-
+    Single public entry point for DevRooms. Validates JWT Bearer tokens for
+    protected routes, forwards requests to internal microservices with the
+    server-side x-api-key header, and broadcasts real-time room events over
+    Socket.IO.
   license:
     name: MIT
+
 servers:
   - url: http://localhost:3000
     description: Local API Gateway
+
+security:
+  - BearerAuth: []
+
 tags:
   - name: Health
+    description: Aggregated microservice health check
   - name: Auth
+    description: Public registration, login, and auth session routes
   - name: Users
+    description: Authenticated user profile endpoints
   - name: Rooms
+    description: Full CRUD management for developer collaboration rooms
   - name: Members
+    description: Room membership listing, leaving, and owner removal
   - name: Messages
+    description: Room chat message retrieval, posting, editing, and deletion
   - name: Invites
+    description: Short-lived room invite creation and redemption
   - name: Wikipedia
+    description: External Wikipedia definition lookup proxied via wiki-service
   - name: AI
+    description: DevAgent room summarization and persisted summary retrieval
+
 paths:
   /api/health:
     get:
       tags: [Health]
       operationId: getGatewayHealth
-      summary: Aggregate health status of the gateway and all microservices
+      summary: Check gateway and downstream microservice health
       responses:
         '200':
-          description: All downstream services are up
+          description: Gateway and all downstream services are up
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GatewayHealth'
+                $ref: '#/components/schemas/HealthResponse'
+        '401':
+          description: Missing, invalid, or expired JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: One or more downstream services are down
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GatewayHealth'
+                $ref: '#/components/schemas/HealthResponse'
+
   /api/auth/register:
     post:
       tags: [Auth]
       operationId: registerUser
-      summary: Register a new user account and receive a JWT
+      summary: Register a new user account and receive a signed JWT
+      security: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/RegisterRequest'
+              $ref: '#/components/schemas/AuthCredentials'
       responses:
         '201':
-          description: User registered
+          description: User registered successfully
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthResponse'
         '400':
-          description: Validation error
+          description: Missing username or password
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Username already exists
           content:
             application/json:
               schema:
@@ -69,17 +102,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
   /api/auth/login:
     post:
       tags: [Auth]
       operationId: loginUser
-      summary: Authenticate a user and receive a JWT
+      summary: Authenticate a user and receive a signed JWT
+      security: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/LoginRequest'
+              $ref: '#/components/schemas/AuthCredentials'
       responses:
         '200':
           description: Login successful
@@ -87,6 +122,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthResponse'
+        '400':
+          description: Missing username or password
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Invalid credentials
           content:
@@ -99,22 +140,27 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /api/users/me:
+
+  /api/auth/me:
     get:
-      tags: [Users]
-      operationId: getCurrentUser
-      summary: Get the authenticated user's profile
-      security:
-        - BearerAuth: []
+      tags: [Auth]
+      operationId: getAuthMe
+      summary: Forward current auth session lookup to user-service
       responses:
         '200':
-          description: Current user profile
+          description: Authenticated user details
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/UserProfile'
+                $ref: '#/components/schemas/UserMeResponse'
         '401':
-          description: Missing or invalid JWT
+          description: Missing, invalid, or expired JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Route or user not found
           content:
             application/json:
               schema:
@@ -125,16 +171,52 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+  /api/users/me:
+    get:
+      tags: [Users]
+      operationId: getCurrentUser
+      summary: Get the authenticated user's profile
+      responses:
+        '200':
+          description: User profile returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserMeResponse'
+        '400':
+          description: Invalid user ID format
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing, invalid, or expired JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: User service unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/rooms:
     get:
       tags: [Rooms]
       operationId: listRooms
       summary: List all rooms the authenticated user belongs to
-      security:
-        - BearerAuth: []
       responses:
         '200':
-          description: Array of rooms
+          description: List of rooms
           content:
             application/json:
               schema:
@@ -156,9 +238,7 @@ paths:
     post:
       tags: [Rooms]
       operationId: createRoom
-      summary: Create a new room
-      security:
-        - BearerAuth: []
+      summary: Create a new collaboration room
       requestBody:
         required: true
         content:
@@ -173,7 +253,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Room'
         '400':
-          description: Invalid title
+          description: Validation error (title required)
           content:
             application/json:
               schema:
@@ -184,13 +264,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Room service unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/rooms/{id}:
     get:
       tags: [Rooms]
       operationId: getRoomById
       summary: Get details for a specific room
-      security:
-        - BearerAuth: []
       parameters:
         - $ref: '#/components/parameters/RoomId'
       responses:
@@ -199,18 +284,21 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  data:
-                    $ref: '#/components/schemas/Room'
+                $ref: '#/components/schemas/RoomDetailResponse'
         '400':
           description: Invalid room ID
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Not a room member
+          description: Not a member of this room
           content:
             application/json:
               schema:
@@ -221,12 +309,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Room service unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     patch:
       tags: [Rooms]
       operationId: updateRoom
-      summary: Update room title or description (Owner only)
-      security:
-        - BearerAuth: []
+      summary: Update a room's title or description (Owner only)
       parameters:
         - $ref: '#/components/parameters/RoomId'
       requestBody:
@@ -234,7 +326,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/RoomInput'
+              $ref: '#/components/schemas/RoomUpdateInput'
       responses:
         '200':
           description: Room updated
@@ -243,13 +335,31 @@ paths:
               schema:
                 $ref: '#/components/schemas/Room'
         '400':
-          description: Invalid update payload
+          description: Invalid room ID or empty title
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Owner access required
+          description: Only the owner is authorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Room not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Room service unreachable
           content:
             application/json:
               schema:
@@ -257,122 +367,207 @@ paths:
     delete:
       tags: [Rooms]
       operationId: deleteRoom
-      summary: Delete a room and cascade its messages (Owner only)
-      security:
-        - BearerAuth: []
+      summary: Delete a room and disconnect active room sockets (Owner only)
       parameters:
         - $ref: '#/components/parameters/RoomId'
       responses:
         '204':
           description: Room deleted
-        '403':
-          description: Owner access required
+        '400':
+          description: Invalid room ID
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Only the owner is authorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Room service unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/rooms/{id}/members:
     get:
       tags: [Members]
-      operationId: getRoomMembers
-      summary: List members of a room
-      security:
-        - BearerAuth: []
+      operationId: listRoomMembers
+      summary: List members in a room enriched with usernames
       parameters:
         - $ref: '#/components/parameters/RoomId'
       responses:
         '200':
-          description: Room member list
+          description: List of room members
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/RoomMember'
-        '403':
-          description: Not a member
+        '400':
+          description: Invalid room ID
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Not a member of this room
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Room or user service unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/rooms/{id}/members/me:
     delete:
       tags: [Members]
       operationId: leaveRoom
-      summary: Leave a room (non-owner members)
-      security:
-        - BearerAuth: []
+      summary: Leave a room as the authenticated member
       parameters:
         - $ref: '#/components/parameters/RoomId'
       responses:
         '204':
-          description: Left room
+          description: Left room successfully
         '400':
-          description: Owner must delete the room instead
+          description: Invalid room ID or owner attempted to leave
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Not a member of this room
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Room service unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/rooms/{id}/members/{memberId}:
     delete:
       tags: [Members]
       operationId: removeRoomMember
       summary: Remove a member from a room (Owner only)
-      security:
-        - BearerAuth: []
       parameters:
         - $ref: '#/components/parameters/RoomId'
-        - name: memberId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
+        - $ref: '#/components/parameters/MemberId'
       responses:
         '204':
-          description: Member removed
+          description: Member removed from room
+        '400':
+          description: Invalid UUID or cannot remove owner/self
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Owner access required
+          description: Only the owner is authorized
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Member not found
+          description: Target user is not a member of the room
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Room service unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/rooms/{id}/messages:
     get:
       tags: [Messages]
       operationId: getRoomMessages
-      summary: Fetch messages for a room (newest first)
-      security:
-        - BearerAuth: []
+      summary: Fetch paginated chat messages for a room (newest first)
       parameters:
         - $ref: '#/components/parameters/RoomId'
         - name: limit
           in: query
+          required: false
+          description: Maximum number of messages to return (1-100)
           schema:
             type: integer
+            minimum: 1
+            maximum: 100
             default: 50
         - name: before
           in: query
+          required: false
+          description: Cursor message UUID to fetch older messages
           schema:
             type: string
             format: uuid
       responses:
         '200':
-          description: Room messages
+          description: List of messages
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/Message'
+        '400':
+          description: Invalid room ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Not a member
+          description: Not a member of this room
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Room service unreachable
           content:
             application/json:
               schema:
@@ -380,9 +575,7 @@ paths:
     post:
       tags: [Messages]
       operationId: postRoomMessage
-      summary: Post a new message to a room and broadcast via WebSocket
-      security:
-        - BearerAuth: []
+      summary: Post a new chat message and broadcast it via WebSocket
       parameters:
         - $ref: '#/components/parameters/RoomId'
       requestBody:
@@ -393,24 +586,35 @@ paths:
               $ref: '#/components/schemas/MessageInput'
       responses:
         '201':
-          description: Message created
+          description: Message created and broadcast
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Message'
+                $ref: '#/components/schemas/MessageMutation'
         '400':
-          description: Invalid message body
+          description: Invalid message body or failed to send
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Room service unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/rooms/{id}/messages/{messageId}:
     patch:
       tags: [Messages]
       operationId: updateRoomMessage
-      summary: Edit a message (author only)
-      security:
-        - BearerAuth: []
+      summary: Edit an existing chat message (Author only)
       parameters:
         - $ref: '#/components/parameters/RoomId'
         - $ref: '#/components/parameters/MessageId'
@@ -422,19 +626,37 @@ paths:
               $ref: '#/components/schemas/MessageInput'
       responses:
         '200':
-          description: Message updated
+          description: Message updated and broadcast
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Message'
+                $ref: '#/components/schemas/MessageMutation'
+        '400':
+          description: Invalid message ID or body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Author only
+          description: Only the author can edit
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Message not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Room service unreachable
           content:
             application/json:
               schema:
@@ -442,17 +664,27 @@ paths:
     delete:
       tags: [Messages]
       operationId: deleteRoomMessage
-      summary: Delete a message (author only)
-      security:
-        - BearerAuth: []
+      summary: Delete a chat message (Author only)
       parameters:
         - $ref: '#/components/parameters/RoomId'
         - $ref: '#/components/parameters/MessageId'
       responses:
         '204':
-          description: Message deleted
+          description: Message deleted and broadcast
+        '400':
+          description: Invalid message ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Author only
+          description: Only the author can delete
           content:
             application/json:
               schema:
@@ -463,101 +695,125 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /api/rooms/{id}/invites:
-    post:
-      tags: [Invites]
-      operationId: createRoomInvite
-      summary: Create a short-lived invite code for a room (Owner only)
-      security:
-        - BearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/RoomId'
-      responses:
-        '201':
-          description: Invite code created
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  code:
-                    type: string
-                  expires_at:
-                    type: string
-                    format: date-time
-        '403':
-          description: Owner access required
+        '502':
+          description: Room service unreachable
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+  /api/rooms/{id}/invites:
+    post:
+      tags: [Invites]
+      operationId: createRoomInvite
+      summary: Create a single-use invite code for a room (Owner only)
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      responses:
+        '201':
+          description: Invite created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InviteResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Only the owner is authorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Room service unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/invites/join:
     post:
       tags: [Invites]
-      operationId: joinRoomByInvite
-      summary: Join a room using an invite code
-      security:
-        - BearerAuth: []
+      operationId: joinRoomWithInvite
+      summary: Redeem an invite code to join a room
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [code]
-              properties:
-                code:
-                  type: string
-                  example: AbCdEf123456
+              $ref: '#/components/schemas/JoinInviteInput'
       responses:
         '201':
-          description: Joined room
+          description: Joined room successfully
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  roomId:
-                    type: string
-                    format: uuid
-                  role:
-                    type: string
-                    example: MEMBER
+                $ref: '#/components/schemas/JoinInviteResponse'
         '400':
-          description: Missing code
+          description: Invite code is required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '410':
-          description: Invite invalid or expired
+          description: Invite is invalid or expired
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Room service unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/wiki/summary/{term}:
     get:
       tags: [Wikipedia]
-      operationId: getWikiTermSummary
-      summary: Look up a concise Wikipedia definition through wiki-service
-      security:
-        - BearerAuth: []
+      operationId: getWikiSummaryPublic
+      summary: Look up a concise Wikipedia definition for a technology term
       parameters:
         - name: term
           in: path
           required: true
+          description: Technology or topic name to look up
           schema:
             type: string
-            example: PostgreSQL
+            minLength: 1
+            maxLength: 100
+            example: WebSocket
       responses:
         '200':
-          description: Concise definition
+          description: Concise Wikipedia definition
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/WikiDefinition'
+        '400':
+          description: Invalid search term
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Term not found
+          description: No Wikipedia entry found
           content:
             application/json:
               schema:
@@ -568,24 +824,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Upstream Wikipedia API unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /api/rooms/{id}/summary:
     get:
       tags: [AI]
       operationId: getRoomSummary
-      summary: Generate an AI summary with Wikipedia tech definitions for a room
-      security:
-        - BearerAuth: []
+      summary: Fetch the latest persisted AI summary for a room
       parameters:
         - $ref: '#/components/parameters/RoomId'
       responses:
         '200':
-          description: Structured AI summary with tool trace
+          description: Latest saved summary (or null if none generated yet)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/RoomSummaryResponse'
-        '429':
-          description: AI provider rate limited
+                $ref: '#/components/schemas/PersistedRoomSummary'
+        '401':
+          description: Unauthorized
           content:
             application/json:
               schema:
@@ -597,17 +858,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: AI provider unavailable
+          description: Failed to load room summary
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
     post:
       tags: [AI]
-      operationId: createRoomSummary
-      summary: Generate an AI summary with Wikipedia tech definitions for a room
-      security:
-        - BearerAuth: []
+      operationId: summarizeRoom
+      summary: Run DevAgent to summarize a room using room-service and wiki-service tools
       parameters:
         - $ref: '#/components/parameters/RoomId'
       requestBody:
@@ -615,26 +874,28 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                roomName:
-                  type: string
-                  example: Frontend Architecture
+              $ref: '#/components/schemas/RoomSummaryRequest'
       responses:
         '200':
-          description: Structured AI summary with tool trace
+          description: Structured AI room summary with definitions and tool trace
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RoomSummaryResponse'
         '400':
-          description: Invalid roomId or roomName
+          description: Invalid room ID or roomName too long
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: AI provider rate limited
+          description: AI provider rate limit exceeded
           content:
             application/json:
               schema:
@@ -646,17 +907,19 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: AI provider unavailable
+          description: AI summary service temporarily unavailable
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
 components:
   securitySchemes:
     BearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
+
   parameters:
     RoomId:
       name: id
@@ -666,6 +929,16 @@ components:
       schema:
         type: string
         format: uuid
+        example: 550e8400-e29b-41d4-a716-446655440000
+    MemberId:
+      name: memberId
+      in: path
+      required: true
+      description: Target member user UUID
+      schema:
+        type: string
+        format: uuid
+        example: 660e8400-e29b-41d4-a716-446655440001
     MessageId:
       name: messageId
       in: path
@@ -674,215 +947,419 @@ components:
       schema:
         type: string
         format: uuid
+        example: 770e8400-e29b-41d4-a716-446655440002
+
   schemas:
-    GatewayHealth:
+    HealthResponse:
       type: object
+      required: [gateway, services]
       properties:
         gateway:
           type: string
           example: up
         services:
           type: object
+          required: [users, rooms, ai, wiki]
           properties:
             users:
               type: string
+              enum: [up, down]
               example: up
             rooms:
               type: string
+              enum: [up, down]
               example: up
             ai:
               type: string
+              enum: [up, down]
               example: up
             wiki:
               type: string
+              enum: [up, down]
               example: up
-    RegisterRequest:
+
+    AuthCredentials:
       type: object
       required: [username, password]
       properties:
         username:
           type: string
-          example: alice
-        email:
-          type: string
-          example: alice@example.com
+          example: test_user_one
         password:
           type: string
-          example: password123
-    LoginRequest:
-      type: object
-      required: [password]
-      properties:
-        username:
-          type: string
-          example: alice
-        email:
-          type: string
-          example: alice@example.com
-        password:
-          type: string
-          example: password123
-    AuthResponse:
-      type: object
-      properties:
-        token:
-          type: string
-        user:
-          $ref: '#/components/schemas/UserProfile'
+          format: password
+          example: secret123
+
     UserProfile:
       type: object
+      required: [id, username, created_at]
       properties:
-        user_id:
+        id:
           type: string
           format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
         username:
           type: string
-          example: alice
-        email:
+          example: test_user_one
+        created_at:
           type: string
-          example: alice@example.com
+          format: date-time
+          example: '2026-12-09T20:00:00.000Z'
+
+    AuthResponse:
+      type: object
+      required: [message, user, token]
+      properties:
+        message:
+          type: string
+          example: Login successful.
+        user:
+          $ref: '#/components/schemas/UserProfile'
+        token:
+          type: string
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.example.signature
+
+    UserMeResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: '#/components/schemas/UserProfile'
+
     RoomInput:
       type: object
       required: [title]
       properties:
         title:
           type: string
-          example: Backend API
+          minLength: 1
+          maxLength: 255
+          example: API Gateway Hardening
         description:
           type: string
-          example: Microservices discussion room
+          maxLength: 255
+          nullable: true
+          example: Discussing JWT validation and service routing.
+
+    RoomUpdateInput:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 255
+          example: Frontend Architecture
+        description:
+          type: string
+          maxLength: 255
+          nullable: true
+          example: Updated room description.
+
     Room:
       type: object
+      required: [room_id, owner_id, title, created_at]
       properties:
         room_id:
           type: string
           format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
         owner_id:
           type: string
           format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
         title:
           type: string
+          example: Frontend
         description:
           type: string
           nullable: true
+          example: Frontend system design notes, sequences, and API contracts.
         role:
           type: string
           enum: [OWNER, MEMBER]
+          example: OWNER
         created_at:
           type: string
           format: date-time
+          example: '2026-12-09T20:05:00.000Z'
+
+    RoomDetailResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Room'
+
     RoomMember:
       type: object
+      required: [user_id, role, joined_at]
       properties:
         user_id:
           type: string
           format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
         username:
           type: string
+          nullable: true
+          example: test_user_one
         role:
           type: string
           enum: [OWNER, MEMBER]
-        joined_on:
+          example: OWNER
+        joined_at:
           type: string
           format: date-time
+          example: '2026-12-09T20:05:00.000Z'
+
     MessageInput:
       type: object
       required: [body]
       properties:
         body:
           type: string
-          example: Let us configure PostgreSQL and WebSocket events for the chat room.
+          minLength: 1
+          maxLength: 2000
+          example: Let us configure PostgreSQL and Socket.IO next.
+
     Message:
       type: object
+      required: [message_id, room_id, poster_id, body, created_at]
       properties:
         message_id:
           type: string
           format: uuid
+          example: 770e8400-e29b-41d4-a716-446655440002
         room_id:
           type: string
           format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
         poster_id:
           type: string
           format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
         body:
           type: string
+          example: Let us configure PostgreSQL and Socket.IO next.
         created_at:
           type: string
           format: date-time
-    WikiDefinition:
+          example: '2026-12-09T20:10:00.000Z'
+
+    MessageMutation:
       type: object
+      required: [message_id, room_id, poster_id, message, created_at]
       properties:
-        term:
+        message_id:
           type: string
-        title:
+          format: uuid
+          example: 770e8400-e29b-41d4-a716-446655440002
+        room_id:
           type: string
-        found:
-          type: boolean
-        definition:
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
+        poster_id:
           type: string
-        url:
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+        message:
           type: string
-          nullable: true
-    RoomSummaryResponse:
+          example: Let us configure PostgreSQL and Socket.IO next.
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-09T20:10:00.000Z'
+
+    InviteResponse:
       type: object
-      required:
-        [roomId, title, summary, points, definitions, toolsUsed, aiGenerated]
+      required: [code, expires_at]
+      properties:
+        code:
+          type: string
+          example: INIT-ROOM-INVITE
+        expires_at:
+          type: string
+          format: date-time
+          example: '2026-12-09T20:12:00.000Z'
+
+    JoinInviteInput:
+      type: object
+      required: [code]
+      properties:
+        code:
+          type: string
+          example: INIT-ROOM-INVITE
+
+    JoinInviteResponse:
+      type: object
+      required: [roomId, role]
       properties:
         roomId:
           type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
+        role:
+          type: string
+          enum: [OWNER, MEMBER]
+          example: MEMBER
+
+    WikiDefinition:
+      type: object
+      required: [term, definition]
+      properties:
+        term:
+          type: string
+          example: WebSocket
         title:
           type: string
-          example: Room summary
-        roomName:
+          example: WebSocket
+        found:
+          type: boolean
+          example: true
+        definition:
           type: string
-          example: Backend API
-        dateLabel:
+          example: WebSocket is a computer communications protocol providing simultaneous two-way communication channels over a single TCP connection.
+        url:
           type: string
-          example: December 3
+          nullable: true
+          example: 'https://en.wikipedia.org/wiki/WebSocket'
+
+    SummaryPoint:
+      type: object
+      required: [label, text]
+      properties:
+        label:
+          type: string
+          example: Decision
+        text:
+          type: string
+          example: Team agreed to route all client traffic through the API Gateway.
+
+    PersistedRoomSummary:
+      type: object
+      required: [roomId, summary]
+      properties:
+        roomId:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
         summary:
           type: string
-        points:
-          type: array
-          items:
-            type: object
-            properties:
-              label:
-                type: string
-              text:
-                type: string
-        definitions:
-          type: array
-          items:
-            type: object
-            properties:
-              term:
-                type: string
-              definition:
-                type: string
-              url:
-                type: string
-                nullable: true
-        toolsUsed:
-          type: array
-          items:
-            type: object
-            properties:
-              tool:
-                type: string
-                example: get_room_messages
-              args:
-                type: object
-        toolCallsUsed:
-          type: integer
-          example: 3
+          nullable: true
+          example: Team kicked off the room and confirmed readiness for AI summaries.
         aiGenerated:
           type: boolean
           example: true
-        mock:
+        generatedAt:
+          type: string
+          format: date-time
+          example: '2026-12-09T20:15:00.000Z'
+
+    PostedSummaryMessage:
+      type: object
+      nullable: true
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 880e8400-e29b-41d4-a716-446655440003
+        room_id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
+        poster_id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+        message:
+          type: string
+          example: '[AI Summary] Key discussion covered WebSocket auth and API contracts.'
+        body:
+          type: string
+          example: '[AI Summary] Key discussion covered WebSocket auth and API contracts.'
+        isAgent:
+          type: boolean
+          example: true
+        is_ai:
+          type: boolean
+          example: true
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-09T20:15:00.000Z'
+
+    RoomSummaryRequest:
+      type: object
+      properties:
+        roomName:
+          type: string
+          maxLength: 120
+          example: Frontend
+        title:
+          type: string
+          maxLength: 120
+          example: Frontend
+        userId:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+
+    RoomSummaryResponse:
+      type: object
+      required:
+        - roomId
+        - roomName
+        - dateLabel
+        - title
+        - summary
+        - points
+        - definitions
+        - toolsUsed
+        - aiGenerated
+        - footerNote
+      properties:
+        roomId:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
+        roomName:
+          type: string
+          example: Frontend
+        dateLabel:
+          type: string
+          example: December 9
+        title:
+          type: string
+          example: Room summary
+        summary:
+          type: string
+          example: Team reviewed API contracts and WebSocket authentication flow.
+        points:
+          type: array
+          items:
+            $ref: '#/components/schemas/SummaryPoint'
+        definitions:
+          type: array
+          items:
+            $ref: '#/components/schemas/WikiDefinition'
+        toolsUsed:
+          type: array
+          items:
+            type: string
+          example:
+            - get_room_messages
+            - lookup_wikipedia_term
+        aiGenerated:
           type: boolean
           example: true
         footerNote:
           type: string
+          example: Generated by DevAgent via room-service & Wikipedia API
+        postedMessage:
+          $ref: '#/components/schemas/PostedSummaryMessage'
+        degraded:
+          type: boolean
+          example: false
+
     ErrorResponse:
       type: object
       required: [error]
