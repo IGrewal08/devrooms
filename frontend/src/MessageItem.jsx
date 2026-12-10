@@ -107,20 +107,23 @@ export default function MessageItem({
               value={draftText}
               onChange={(e) => setDraftText(e.target.value)}
               className="dr-edit-input"
+              autoFocus
             />
-            <button
-              type="submit"
-              className="dr-msg-action-btn"
-            >
-              Save
-            </button>
-            <button
-              type="button"
-              onClick={handleCancelEdit}
-              className="dr-msg-action-btn"
-            >
-              Cancel
-            </button>
+            <div className="dr-edit-actions">
+              <button
+                type="submit"
+                className="dr-msg-action-btn dr-msg-save-btn"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelEdit}
+                className="dr-msg-action-btn"
+              >
+                Cancel
+              </button>
+            </div>
           </form>
         ) : (
           rawContent && (

@@ -28,6 +28,7 @@ function App() {
   const [currentUser, setCurrentUser] = useState(null);
   const [roomMembers, setRoomMembers] = useState([]);
   const [latestSummary, setLatestSummary] = useState(null);
+  const [roomMessages, setRoomMessages] = useState([]);
 
   const [showAuthModal, setShowAuthModal] = useState(!getToken());
   const [authMode, setAuthMode] = useState('login');
@@ -105,7 +106,11 @@ function App() {
     if (!currentUser || !activeRoomId) return;
 
     const joinActiveRoom = () => {
-      socket.emit('room:join', { roomId: activeRoomId });
+      socket.emit('room:join', { roomId: activeRoomId }, (res) => {
+        if (res && !res.ok) {
+          console.warn('room:join rejected:', res.error);
+        }
+      });
     };
 
     joinActiveRoom();
@@ -225,10 +230,12 @@ function App() {
                 roomMembers={roomMembers}
                 onRegisterAppendMessage={handleRegisterAppendMessage}
                 onRoomUpdated={handleRoomUpdated}
+                onMessagesChange={setRoomMessages}
               />
               <RightPanel
                 currentRoom={currentRoom}
                 currentUser={currentUser}
+                message={roomMessages}
                 onMembersLoaded={setRoomMembers}
                 onSummaryGenerated={setLatestSummary}
                 onSummaryPosted={handleSummaryPosted}

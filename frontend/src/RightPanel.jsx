@@ -193,23 +193,44 @@ export default function RightPanel({
     });
   }, [activeUsers, query]);
 
+  // Get usernameById of a searched message
+  const usernameById = useMemo(() => {
+    const map = {};
+    const myId = getUserId(currentUser);
+    if (myId && currentUser?.username) {
+      map[String(myId)] = currentUser.username;
+    }
+    for (const member of activeUsers) {
+      const id = getUserId(member);
+      const name = member.username || member.name;
+      if (id && name) {
+        map[String(id)] = name;
+      }
+    }
+    return map;
+  }, [currentUser, activeUsers]);
+
   // Search within the 50 messages currently loaded in chat
   const matchingMessages = useMemo(() => {
-    if (!query || !hasActiveRoom) return [];
+    if (!query || !hasActiveRoom || !Array.isArray(messages)) return [];
+
     return messages
       .slice(-50)
       .filter((msg) => {
         if (msg.isAgent) return false;
+        const senderId = String(
+          msg.poster_id || msg.user_id || msg.senderId || '',
+        );
         const body = String(
           msg.body ?? msg.content ?? msg.message ?? '',
         ).toLowerCase();
         const sender = String(
-          msg.senderName || msg.username || '',
+          msg.senderName || msg.username || usernameById[senderId] || '',
         ).toLowerCase();
         return body.includes(query) || sender.includes(query);
       })
       .slice(-10);
-  }, [messages, query, hasActiveRoom]);
+  }, [messages, query, hasActiveRoom, usernameById]);
 
   // get current rooms summary or null
   const roomSummaryRecord = activeRoomId
@@ -315,19 +336,28 @@ export default function RightPanel({
           </div>
           {matchingMessages.length > 0 ? (
             <div className="dr-search-matches">
-              {matchingMessages.map((msg, idx) => (
-                <div
-                  key={msg.id || msg.message_id || idx}
-                  className="dr-search-match-row"
-                >
-                  <span className="dr-member-name">
-                    {msg.senderName || msg.username || 'User'}
-                  </span>
-                  <p className="dr-member-role">
-                    {msg.body ?? msg.content ?? msg.message ?? ''}
-                  </p>
-                </div>
-              ))}
+              {matchingMessages.map((msg, idx) => {
+                const senderId = String(
+                  msg.poster_id || msg.user_id || msg.senderId || '',
+                );
+                const senderLabel =
+                  msg.senderName ||
+                  msg.username ||
+                  usernameById[senderId] ||
+                  'User';
+
+                return (
+                  <div
+                    key={getMessageId(msg) || idx}
+                    className="dr-search-match-row"
+                  >
+                    <span className="dr-member-name">{senderLabel}</span>
+                    <p className="dr-member-role">
+                      {msg.body ?? msg.content ?? msg.message ?? ''}
+                    </p>
+                  </div>
+                );
+              })}
             </div>
           ) : (
             <div className="dr-member-role">No matching messages</div>

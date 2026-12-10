@@ -30,6 +30,7 @@ export default function ChatArea({
   roomMembers = [],
   onRegisterAppendMessage,
   onRoomUpdated,
+  onMessagesChange,
 }) {
   const [roomMessagesState, setRoomMessagesState] = useState({
     roomId: null,
@@ -171,6 +172,11 @@ export default function ChatArea({
     return roomMessagesState.items.slice(-50);
   }, [activeRoomId, roomMessagesState]);
 
+  // update messages per room globally
+  useEffect(() => {
+    onMessagesChange?.(messages);
+  }, [messages, onMessagesChange]);
+
   useEffect(() => {
     const el = chatLogRef.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -184,9 +190,26 @@ export default function ChatArea({
 
     setSending(true);
     try {
-      const savedMessage = await postRoomMessage(activeRoomId, trimmed);
-      setInputText('');
-      appendMessage(savedMessage);
+      if (socket.connected) {
+        const res = await new Promise((resolve) => {
+          socket.emit(
+            'chat:send',
+            { roomId: activeRoomId, body: trimmed },
+            (ackRes) => resolve(ackRes),
+          );
+        });
+
+        if (!res?.ok) {
+          throw new Error(res?.error || 'Failed to send message via socket');
+        }
+
+        setInputText('');
+        if (res.message) appendMessage(res.message);
+      } else {
+        const savedMessage = await postRoomMessage(activeRoomId, trimmed);
+        setInputText('');
+        appendMessage(savedMessage);
+      }
     } catch (err) {
       console.error('Error posting message:', err);
       window.alert(`Could not send message: ${err.message}`);

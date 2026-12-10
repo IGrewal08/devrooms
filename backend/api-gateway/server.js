@@ -137,7 +137,7 @@ function attachSocket(httpServer) {
 
     socket.on('room:join', async ({ roomId } = {}, ack) => {
       try {
-        // Room-service called with callService (api-gateway)
+        // call room service with callService router
         const { status } = await callService(
           'rooms',
           `/rooms/${encodeURIComponent(roomId)}`,
@@ -147,19 +147,31 @@ function attachSocket(httpServer) {
           return ack?.({ ok: false, error: 'Not a member of this room' });
         }
 
-        socket.join(`room:${roomId}`);
+        await socket.join(`room:${roomId}`);
+        await broadcastRoomPresence(io, roomId);
         ack?.({ ok: true });
       } catch {
         ack?.({ ok: false, error: 'Room service unavailable' });
       }
     });
 
-    socket.on('room:leave', ({ roomId } = {}, ack) => {
+    socket.on('room:leave', async ({ roomId } = {}, ack) => {
       try {
-        socket.leave(`room:${roomId}`);
+        await socket.leave(`room:${roomId}`);
+        await broadcastRoomPresence(io, roomId);
         ack?.({ ok: true });
       } catch {
         ack?.({ ok: false, error: 'Could not leave room' });
+      }
+    });
+
+    socket.on('disconnecting', async () => {
+      for (const roomName of socket.rooms) {
+        if (roomName.startsWith('room:')) {
+          const roomId = roomName.slice('room:'.length);
+          // Defer slightly so socket.rooms finishes removing this socket
+          setImmediate(() => broadcastRoomPresence(io, roomId));
+        }
       }
     });
 
@@ -180,6 +192,16 @@ function attachSocket(httpServer) {
   });
 
   return io;
+}
+
+// Helper function to compute online user IDs in a socket room and emit presence
+async function broadcastRoomPresence(io, roomId) {
+  if (!roomId) return;
+  const sockets = await io.in(`room:${roomId}`).fetchSockets();
+  const onlineUsersIds = [
+    ...new Set(sockets.map((s) => s.data?.userId).filter(Boolean)),
+  ];
+  io.to(`room:${roomId}`).emit('room:presence', { roomId, onlineUsersIds });
 }
 
 // Shared broadcasting so socket handler and REST route can both behave the same (calls service on api-gateway)

@@ -172,30 +172,6 @@ export default function Sidebar({
             + Join with invite code
           </button>
         </div>
-
-        {/* Project / Shared artifacts section */}
-        <div className="section dr-sidebar-section">
-          <div className="dr-section-header">
-            <span className="dr-section-label">PROJECT</span>
-          </div>
-          <ul className="dr-project-list">
-            {projects.length > 0 ? (
-              projects.map((project, index) => (
-                <li
-                  key={project.id || index}
-                  className="dr-project-item"
-                >
-                  {project.name || 'No Projects Were Found.'}
-                </li>
-              ))
-            ) : (
-              <li className="dr-project-item">
-                <span>Shared artifacts</span>
-                <span className="dr-section-count">0</span>
-              </li>
-            )}
-          </ul>
-        </div>
       </div>
 
       {/* Bottom tagline and authenticated user status bar */}

@@ -121,21 +121,6 @@
   font-size: 0.75rem;
 }
 
-.dr-mermaid-canvas {
-  background: var(--dr-bg);
-  border: 1px solid var(--dr-border);
-  border-radius: 8px;
-  padding: 14px;
-  overflow-x: auto;
-}
-
-.dr-mermaid-fallback {
-  margin: 0;
-  color: var(--dr-muted);
-  font-size: 0.8rem;
-  white-space: pre-wrap;
-}
-
 /* Composer & typing indicator */
 .dr-composer-wrapper {
   padding-top: 8px;
@@ -274,7 +259,8 @@
 
 .dr-online-dot,
 .dr-presence-dot.is-online {
-  background: #e5e7eb;
+  background-color: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.22);
 }
 
 .dr-panel-section {
