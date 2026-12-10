@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import './App.css';
 import Layout from './Layout';
@@ -18,6 +18,8 @@ import {
 } from './api';
 import { socket } from './socket';
 
+const getRoomId = (room) => room?.id || room?.room_id || null;
+
 function App() {
   const navigate = useNavigate();
 
@@ -33,10 +35,13 @@ function App() {
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
-  const [appendChatMessageFn, setAppendChatMessageFn] = useState(null);
 
-  // Load initial rooms from backend API on mount
-  async function loadWorkspace() {
+  const appendChatMessageRef = useRef(null);
+  const activeRoomId = getRoomId(currentRoom);
+
+  // Load initial rooms from backend API on mount uses callback to run function to get user & room data on mount
+  const loadWorkspace = useCallback(async (isCancelled = () => false) => {
+    // check for token on initial load
     if (!getToken()) {
       setShowAuthModal(true);
       return;
@@ -44,10 +49,12 @@ function App() {
 
     try {
       const user = await getCurrentUser();
+      if (isCancelled()) return;
       setCurrentUser(user);
       setShowAuthModal(false);
 
       const roomList = await getRooms();
+      if (isCancelled()) return;
       const list = Array.isArray(roomList) ? roomList : roomList?.rooms || [];
       setRooms(list);
       if (list.length > 0) {
@@ -55,101 +62,68 @@ function App() {
       }
     } catch (err) {
       console.error('Failed to load workspace:', err);
-      if (err.status === 401) {
+      if (!isCancelled() && err.status === 401) {
         clearToken();
         setCurrentUser(null);
         setShowAuthModal(true);
       }
     }
-  }
+  }, []);
 
-  // Run initial workspace load on mount when a token is present
   useEffect(() => {
-    if (!getToken()) return;
     let cancelled = false;
-
-    async function initWorkspace() {
-      try {
-        const user = await getCurrentUser();
-        if (cancelled) return;
-        setCurrentUser(user);
-        setShowAuthModal(false);
-
-        const roomList = await getRooms();
-        if (cancelled) return;
-        const list = Array.isArray(roomList) ? roomList : roomList?.rooms || [];
-        setRooms(list);
-        if (list.length > 0) {
-          setCurrentRoom((prev) => prev || list[0] || null);
-        }
-      } catch (err) {
-        console.error('Failed to load workspace:', err);
-        if (!cancelled && err.status === 401) {
-          clearToken();
-          setCurrentUser(null);
-          setShowAuthModal(true);
-        }
-      }
-    }
-
-    initWorkspace();
+    loadWorkspace(() => cancelled);
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadWorkspace]);
 
-  // Create socket connection on application load
+  // Create socket connection on application load while user is authenticated
   useEffect(() => {
     if (!currentUser) return;
 
     socket.connect();
 
-    function handleConnect() {
-      if (currentRoom) {
-        socket.emit('room:join', {
-          roomId: currentRoom.id || currentRoom.room_id,
-        });
-      }
-    }
-
     function handleRoomRemoved({ roomId }) {
-      const activeId = currentRoom?.id || currentRoom?.room_id;
-      if (activeId && activeId === roomId) {
-        setCurrentRoom(null);
+      setCurrentRoom((prev) => {
+        if (getRoomId(prev) !== roomId) return prev;
         setRoomMembers([]);
         setLatestSummary(null);
-      }
+        return null;
+      });
     }
 
-    // If the connection drops, rejoin the current room
-    socket.on('connect', handleConnect);
-    // The owner kicked this user from a room
     socket.on('room:removed', handleRoomRemoved);
-
-    // disconnect on unmount
     return () => {
-      socket.off('connect', handleConnect);
       socket.off('room:removed', handleRoomRemoved);
       socket.disconnect();
     };
-  }, [currentUser, currentRoom]);
+  }, [currentUser]);
 
-  function handleChangeRoom(room) {
+  // Join/leave socket room channels cleanly when activeRoomId changes or reconnects
+  useEffect(() => {
+    if (!currentUser || !activeRoomId) return;
+
+    const joinActiveRoom = () => {
+      socket.emit('room:join', { roomId: activeRoomId });
+    };
+
+    joinActiveRoom();
+    socket.on('connect', joinActiveRoom);
+
+    return () => {
+      socket.off('connect', joinActiveRoom);
+      socket.emit('room:leave', { roomId: activeRoomId });
+    };
+  }, [currentUser, activeRoomId]);
+
+  const handleChangeRoom = useCallback((room) => {
     setCurrentRoom(room);
     setRoomMembers([]);
     setLatestSummary(null);
-  }
+  }, []);
 
   function handleOpenRoomInWorkspace(room) {
-    const prevId = currentRoom?.id || currentRoom?.room_id;
-    const nextId = room?.id || room?.room_id;
-
-    if (prevId && prevId !== nextId) {
-      socket.emit('room:leave', { roomId: prevId });
-    }
-    if (nextId) {
-      socket.emit('room:join', { roomId: nextId });
-    }
     handleChangeRoom(room);
     navigate('/');
   }
@@ -157,35 +131,29 @@ function App() {
   function handleRoomCreated(createdRoom) {
     if (!createdRoom) return;
     setRooms((prev) => [createdRoom, ...prev]);
-    setCurrentRoom(createdRoom);
-    setRoomMembers([]);
-    setLatestSummary(null);
+    handleChangeRoom(createdRoom);
   }
 
   function handleRoomUpdated(updatedRoom) {
-    if (!updatedRoom) return;
-    const updatedId = updatedRoom.id || updatedRoom.room_id;
+    const updatedId = getRoomId(updatedRoom);
+    if (!updatedId) return;
+
     setRooms((prev) =>
       prev.map((r) =>
-        (r.id || r.room_id) === updatedId ? { ...r, ...updatedRoom } : r,
+        getRoomId(r) === updatedId ? { ...r, ...updatedRoom } : r,
       ),
     );
     setCurrentRoom((prev) =>
-      prev && (prev.id || prev.room_id) === updatedId
-        ? { ...prev, ...updatedRoom }
-        : prev,
+      getRoomId(prev) === updatedId ? { ...prev, ...updatedRoom } : prev,
     );
   }
 
   function handleRoomDeleted(deleteRoomId) {
-    const remaining = rooms.filter((r) => (r.id || r.room_id) !== deleteRoomId);
+    const remaining = rooms.filter((r) => getRoomId(r) !== deleteRoomId);
     setRooms(remaining);
 
-    const currentId = currentRoom?.id || currentRoom?.room_id;
-    if (currentId === deleteRoomId) {
-      setCurrentRoom(remaining[0] || null);
-      setRoomMembers([]);
-      setLatestSummary(null);
+    if (activeRoomId === deleteRoomId) {
+      handleChangeRoom(remaining[0] || null);
     }
   }
 
@@ -195,17 +163,12 @@ function App() {
     setAuthBusy(true);
 
     try {
-      const payload = {
-        username: username.trim(),
-        password: password,
-      };
-
+      const payload = { username: username.trim(), password };
       if (authMode === 'register') {
         await register(payload);
       } else {
         await login(payload);
       }
-
       setUsername('');
       setPassword('');
       await loadWorkspace();
@@ -220,25 +183,20 @@ function App() {
     logout();
     setCurrentUser(null);
     setRooms([]);
-    setCurrentRoom(null);
-    setRoomMembers([]);
-    setLatestSummary(null);
+    handleChangeRoom(null);
     setShowAuthModal(true);
   }
 
   // callback function runs on every mount
   const handleRegisterAppendMessage = useCallback((fn) => {
-    setAppendChatMessageFn(() => fn);
+    appendChatMessageRef.current = fn;
   }, []);
 
-  const handleSummaryPosted = useCallback(
-    (postedMessage) => {
-      if (postedMessage && appendChatMessageFn) {
-        appendChatMessageFn(postedMessage);
-      }
-    },
-    [appendChatMessageFn],
-  );
+  const handleSummaryPosted = useCallback((postedMessage) => {
+    if (postedMessage && appendChatMessageRef.current) {
+      appendChatMessageRef.current(postedMessage);
+    }
+  }, []);
 
   return (
     <Layout
@@ -266,6 +224,7 @@ function App() {
                 currentUser={currentUser}
                 roomMembers={roomMembers}
                 onRegisterAppendMessage={handleRegisterAppendMessage}
+                onRoomUpdated={handleRoomUpdated}
               />
               <RightPanel
                 currentRoom={currentRoom}

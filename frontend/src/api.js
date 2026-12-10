@@ -218,6 +218,11 @@ export async function deleteRoomMessage(roomId, messageId) {
 
 // --- AI Summary Route ---
 
+export async function getRoomSummary(roomId) {
+  const result = apiFetch(`/rooms/${encodeURIComponent(roomId)}/summary`);
+  return unwrapArray(result);
+}
+
 export async function summarizeRoom(roomId, roomName = '') {
   return apiFetch(`/rooms/${encodeURIComponent(roomId)}/summary`, {
     method: 'POST',
@@ -228,5 +233,5 @@ export async function summarizeRoom(roomId, roomName = '') {
 // --- Wikipedia Wrapper Route ---
 
 export async function getWikiSummary(term) {
-    return apiFetch(`/wiki/summary/${encodeURIComponent(term.trim())}`);
+  return apiFetch(`/wiki/summary/${encodeURIComponent(term.trim())}`);
 }

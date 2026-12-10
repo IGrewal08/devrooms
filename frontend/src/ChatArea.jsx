@@ -5,6 +5,7 @@ import {
   getRoomMessages,
   postRoomMessage,
   updateRoomMessage,
+  updateRoom,
 } from './api.js';
 import MessageItem from './MessageItem';
 import ChatInputForm from './ChatInputForm';
@@ -28,6 +29,7 @@ export default function ChatArea({
   currentUser,
   roomMembers = [],
   onRegisterAppendMessage,
+  onRoomUpdated,
 }) {
   const [roomMessagesState, setRoomMessagesState] = useState({
     roomId: null,
@@ -36,6 +38,10 @@ export default function ChatArea({
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [typingUsers] = useState([]);
+  const [editingRoom, setEditingRoom] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [descDraft, setDescDraft] = useState('');
+  const [savingRoom, setSavingRoom] = useState(false);
 
   const activeRoomId = getRoomId(currentRoom);
   const chatLogRef = useRef(null);
@@ -232,6 +238,40 @@ export default function ChatArea({
     }
   }
 
+  function handleOpenRoomEditor() {
+    if (!currentRoom) return;
+    setTitleDraft(currentRoom.title || '');
+    setDescDraft(currentRoom.description || '');
+    setEditingRoom((prev) => !prev);
+  }
+
+  async function handleSaveRoomDetails(e) {
+    e.preventDefault(e);
+    const trimmedTitle = titleDraft.trim();
+    if (!activeRoomId || !trimmedTitle || savingRoom) return;
+
+    setSavingRoom(true);
+    try {
+      const updated = await updateRoom(activeRoomId, {
+        title: trimmedTitle,
+        description: descDraft.trim(),
+      });
+      onRoomUpdated?.(
+        updated || {
+          id: activeRoomId,
+          title: trimmedTitle,
+          description: descDraft.trim(),
+        },
+      );
+      setEditingRoom(false);
+    } catch (err) {
+      console.error('Error updating room:', err);
+      window.alert(`Could not update room: ${err.message}`);
+    } finally {
+      setSavingRoom(false);
+    }
+  }
+
   return (
     <main
       id="container"
@@ -258,11 +298,53 @@ export default function ChatArea({
             type="button"
             className="dr-icon-btn"
             title="Room options"
+            disabled={!currentRoom}
+            onClick={handleOpenRoomEditor}
           >
             •••
           </button>
         </div>
       </div>
+
+      {editingRoom && currentRoom && (
+        <form
+          onSubmit={handleSaveRoomDetails}
+          className="dr-inline-form"
+        >
+          <input
+            type="text"
+            required
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            placeholder="Room title"
+            className="dr-input"
+            disabled={savingRoom}
+          />
+          <input
+            type="text"
+            value={descDraft}
+            onChange={(e) => setDescDraft(e.target.value)}
+            placeholder="Room description"
+            className="dr-input"
+            disabled={savingRoom}
+          />
+          <button
+            type="submit"
+            className="dr-btn-primary"
+            disabled={savingRoom}
+          >
+            {savingRoom ? 'Saving...' : 'Save'}
+          </button>
+          <button
+            type="button"
+            className="dr-btn-secondary"
+            onClick={() => setEditingRoom(false)}
+            disabled={savingRoom}
+          >
+            Cancel
+          </button>
+        </form>
+      )}
 
       {/* Scrollable message stream + fixed bottom composer */}
       <div

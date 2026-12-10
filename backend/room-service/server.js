@@ -21,18 +21,6 @@ const openapiDoc = YAML.parse(
 );
 app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
 
-/**
-app.use((req, res, next) => {
-  if (req.path === '/health' || req.path.startsWith('/docs')) {
-    return next();
-  }
-  if (req.get('x-api-key') !== SERVICE_API_KEY) {
-    return res.status(401).json({ error: 'Invalid or missing x-api-key.' });
-  }
-  next();
-});
-*/
-
 const pool = createDbPool({
   database: process.env.ROOM_DB_NAME || 'room_db',
 });
@@ -239,15 +227,15 @@ app.patch(
     try {
       const result = await pool.query(
         `UPDATE rooms
-       SET title = COALESCE($2, title),
-           description = COALESCE($3, description)
-           updated_at = NOW()
-       WHERE room_id = $1
-       RETURNING id AS room_id, owner_id, title, description, created_at`,
+   SET title = COALESCE($2, title),
+       description = COALESCE($3, description),
+       updated_at = NOW()
+   WHERE id = $1
+   RETURNING id AS room_id, owner_id, title, description, created_at`,
         [req.params.id, title ? title.trim() : null, description ?? null],
       );
 
-      if (!result.row[0]) {
+      if (!result.rows[0]) {
         return res.status(404).json({ error: 'Room not found.' });
       }
       return res.json(result.rows[0]);

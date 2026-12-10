@@ -1,19 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import UserProfileFooter from './UserProfileFooter';
-import {
-  createRooms,
-  deleteRoom,
-  getRooms,
-  joinRoomWithInvite,
-} from './api.js';
-import { socket } from './socket.js';
+import { createRooms, deleteRoom, joinRoomWithInvite } from './api.js';
 
-const API_URL = import.meta.env.VITE_GATEWAY_URL || 'http://localhost:3000';
-
-function getRoomId(room) {
-  if (!room) return null;
-  return room.id || room.room_id || null;
-}
+const getRoomId = (room) => room?.id || room?.room_id || null;
 
 /**
  * Sidebar (Left Column)
@@ -25,7 +14,6 @@ export default function Sidebar({
   currentRoom,
   currentUser,
   handleChangeRoom,
-  onRoomsLoaded,
   onRoomCreated,
   onRoomDeleted,
   onRoomJoined,
@@ -36,33 +24,16 @@ export default function Sidebar({
   const [busyCreate, setBusyCreate] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
 
-  useEffect(() => {
-    if (!currentUser) return;
+  // get current active room Id
+  const activeRoomId = getRoomId(currentRoom);
 
-    let active = true;
-
-    async function loadSidebarRooms() {
-      try {
-        const list = await getRooms();
-        if (!active) return;
-        const roomArray = Array.isArray(list) ? list : [];
-        if (onRoomsLoaded) {
-          onRoomsLoaded(roomArray);
-        }
-      } catch (err) {
-        console.error('Failed to fetch rooms in sidebar: ', err);
-      }
-    }
-
-    loadSidebarRooms();
-
-    return () => {
-      active = false;
-    };
-  }, [currentUser, onRoomsLoaded]);
+  // ensure current login user data is displayed correctly
+  const footerUser = currentUser
+    ? { username: currentUser.username || 'Guest', status: 'Online' }
+    : { username: 'Guest', status: 'Offline' };
 
   // Create a new room via POST /api/rooms and append it to the sidebar list
-  async function handleCreateRooms(e) {
+  async function handleCreateRoom(e) {
     e.preventDefault();
     const trimmedTitle = newRoomName.trim();
     if (!trimmedTitle || busyCreate) return;
@@ -74,17 +45,18 @@ export default function Sidebar({
         description: 'Room created from sidebar',
       });
       setNewRoomName('');
-      if (onRoomCreated && created) {
-        onRoomCreated(created);
+      if (created) {
+        onRoomCreated?.(created);
       }
     } catch (err) {
-      console.error('Error creating room: ', err);
+      console.error('Error creating room:', err);
       window.alert(`Could not create room: ${err.message}`);
     } finally {
       setBusyCreate(false);
     }
   }
 
+  // Delete a existing room via DELETE /api/rooms and remove it from the sidebar
   async function handleDeleteRoom(e, room) {
     e.stopPropagation();
     const roomId = getRoomId(room);
@@ -93,33 +65,13 @@ export default function Sidebar({
     setDeletingId(roomId);
     try {
       await deleteRoom(roomId);
-      if (onRoomDeleted) {
-        onRoomDeleted(roomId);
-      }
+      onRoomDeleted?.(roomId);
     } catch (err) {
       console.error('Error deleting room:', err);
       window.alert(`Could not delete room: ${err.message}`);
     } finally {
       setDeletingId(null);
     }
-  }
-
-  // Ensure user emits a leave when joining a new room
-  function selectRoom(room) {
-    const prevId = getRoomId(currentRoom);
-    const nextId = getRoomId(room);
-
-    if (prevId && prevId !== nextId) {
-      socket.emit('room:leave', { roomId: prevId });
-    }
-    if (nextId) {
-      socket.emit('room:join', { roomId: nextId }, (res) => {
-        if (res && !res.ok) {
-          window.alert(res.error || 'Unable to join room');
-        }
-      });
-    }
-    handleChangeRoom(room);
   }
 
   async function handleJoinInvite() {
@@ -136,12 +88,6 @@ export default function Sidebar({
       window.alert(`Could not join room: ${err.message}`);
     }
   }
-
-  const footerUser = currentUser
-    ? { username: currentUser.username || 'Guest', status: 'Online' }
-    : { username: 'Guest', status: 'Offline' };
-
-  const activeRoomId = getRoomId(currentRoom);
 
   return (
     <aside
@@ -167,14 +113,13 @@ export default function Sidebar({
 
           <ul id="roomList">
             {rooms.map((room, index) => {
-              const roomId = getRoomId(room) || index;
-              const isActive =
-                activeRoomId !== null && getRoomId(room) === activeRoomId;
+              const roomId = getRoomId(room);
+              const isActive = activeRoomId !== null && roomId === activeRoomId;
 
               return (
                 <li
-                  onClick={() => selectRoom(room)}
-                  key={roomId}
+                  key={roomId || index}
+                  onClick={() => handleChangeRoom?.(room)}
                   className={`roomItem ${isActive ? 'dr-room-active' : ''}`}
                 >
                   <span className="dr-room-icon">&lt;/&gt;</span>
@@ -186,20 +131,20 @@ export default function Sidebar({
                   </div>
                   <button
                     type="button"
-                    disabled={deletingId === getRoomId(room)}
+                    disabled={deletingId === roomId}
                     onClick={(e) => handleDeleteRoom(e, room)}
                     title="Delete room"
                   >
-                    {deletingId === getRoomId(room) ? '...' : 'Delete'}
+                    {deletingId === roomId ? '...' : 'Delete'}
                   </button>
                 </li>
               );
             })}
           </ul>
 
-          {/* Inline "New room name... +" form preserving handleCreateRooms */}
+          {/* Inline "New room name... +" form */}
           <form
-            onSubmit={handleCreateRooms}
+            onSubmit={handleCreateRoom}
             className="dr-new-room-form"
           >
             <input
@@ -237,10 +182,10 @@ export default function Sidebar({
             {projects.length > 0 ? (
               projects.map((project, index) => (
                 <li
-                  key={index}
+                  key={project.id || index}
                   className="dr-project-item"
                 >
-                  {project.name ? project.name : 'No Projects Were Found.'}
+                  {project.name || 'No Projects Were Found.'}
                 </li>
               ))
             ) : (
@@ -252,6 +197,7 @@ export default function Sidebar({
           </ul>
         </div>
       </div>
+
       {/* Bottom tagline and authenticated user status bar */}
       <UserProfileFooter
         user={footerUser}

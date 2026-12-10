@@ -39,10 +39,7 @@ export default function RightPanel({
   onSummaryGenerated,
   onSummaryPosted,
 }) {
-  const [membersState, setMembersState] = useState({
-    roomId: null,
-    list: [],
-  });
+  const [membersState, setMembersState] = useState({ roomId: null, list: [] });
   const [summaryByRoom, setSummaryByRoom] = useState({});
   const [isSummarizing, setIsSummarizing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -183,6 +180,10 @@ export default function RightPanel({
       ? membersState.list
       : [];
 
+  // get users query
+  const query = searchQuery.trim().toLowerCase();
+
+  // get a list of unique members in this room
   const filteredUsers = useMemo(() => {
     if (!query) return activeUsers;
     return activeUsers.filter((user) => {
@@ -210,10 +211,12 @@ export default function RightPanel({
       .slice(-10);
   }, [messages, query, hasActiveRoom]);
 
+  // get current rooms summary or null
   const roomSummaryRecord = activeRoomId
     ? summaryByRoom[activeRoomId] || null
     : null;
 
+  // if there's a active room display it's summary for no room use no summary text and default for room without previous summaries
   const currentSummaryText = !hasActiveRoom
     ? NO_ROOM_SUMMARY_TEXT
     : roomSummaryRecord?.summary || DEFAULT_SUMMARY_TEXT;

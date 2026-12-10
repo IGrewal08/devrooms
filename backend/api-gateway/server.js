@@ -26,10 +26,14 @@ const SERVICES = {
   wiki: process.env.WIKI_SERVICE_URL || 'http://localhost:4004',
 };
 
-// create express server
+// create express server ensures only valid origins are accepted
 const app = express();
 app.use(express.static(path.join(__dirname, 'public')));
-app.use(cors({ origin: CLIENT_ORIGIN }));
+app.use(
+  cors({
+    origin: [CLIENT_ORIGIN, /^http:\/\/localhost:517[3-9]$/].filter(Boolean),
+  }),
+);
 app.use(express.json({ limit: '10kb' }));
 
 // Swagger UI at /docs (public)
@@ -460,7 +464,7 @@ app.post('/api/rooms/:id/invites', async (req, res) => {
   await forward(
     res,
     'rooms',
-    `/invites/${encodeURIComponent(req.params.id)}/create`,
+    `/rooms/${encodeURIComponent(req.params.id)}/invites`,
     {
       method: 'POST',
       body: req.body,
