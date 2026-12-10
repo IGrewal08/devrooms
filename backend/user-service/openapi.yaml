@@ -1,37 +1,41 @@
 # yaml-language-server: $schema=https://spec.openapis.org/oas/3.0/schema/2024-10-18
 openapi: 3.0.3
 
-
 info:
   title: DevRooms User Service API
   version: 1.0.0
-  description: Internal microservice managing user registration, authentication, and profiles.
+  description: Internal microservice managing user registration, authentication, profiles, and internal user lookups in PostgreSQL.
   license:
     name: MIT
+
 servers:
   - url: http://localhost:4001
     description: Local user-service
+
 tags:
   - name: Health
+    description: Service health check
   - name: Auth
+    description: User registration and credential login
   - name: Users
+    description: Authenticated profile retrieval
+  - name: Internal
+    description: Service-to-service user lookups protected by x-api-key
+
 paths:
   /health:
     get:
       tags: [Health]
       operationId: getUserServiceHealth
-      summary: Health check
+      summary: Service health check
       responses:
         '200':
           description: User service is healthy
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  status:
-                    type: string
-                    example: ok
+                $ref: '#/components/schemas/HealthResponse'
+
   /auth/register:
     post:
       tags: [Auth]
@@ -44,42 +48,38 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              required: [username, password]
-              properties:
-                username:
-                  type: string
-                  example: dev_one
-                email:
-                  type: string
-                  example: dev_one@example.com
-                password:
-                  type: string
-                  example: secret123
+              $ref: '#/components/schemas/AuthCredentials'
       responses:
         '201':
-          description: User registered
+          description: User registered successfully
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthResponse'
         '400':
-          description: Validation error
+          description: Missing required username or password
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '401':
-          description: Invalid or missing x-api-key
+        '409':
+          description: Account with that username already exists
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error during registration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /auth/login:
     post:
       tags: [Auth]
       operationId: loginUserInternal
-      summary: Authenticate a user and issue a signed JWT
+      summary: Authenticate a user by username and password and issue a signed JWT
       security:
         - ApiKeyAuth: []
       requestBody:
@@ -87,17 +87,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              required: [password]
-              properties:
-                username:
-                  type: string
-                  example: dev_one
-                email:
-                  type: string
-                password:
-                  type: string
-                  example: secret123
+              $ref: '#/components/schemas/AuthCredentials'
       responses:
         '200':
           description: Login successful
@@ -105,35 +95,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthResponse'
-        '401':
-          description: Invalid credentials or missing x-api-key
+        '400':
+          description: Missing required username or password
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error during login
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /users/me:
     get:
       tags: [Users]
       operationId: getCurrentUserInternal
-      summary: Fetch user profile identified by x-user-id header
+      summary: Fetch the authenticated user profile identified by x-user-id header
       security:
         - ApiKeyAuth: []
       parameters:
         - name: x-user-id
           in: header
           required: true
+          description: Gateway-verified user UUID
           schema:
             type: string
             format: uuid
+            example: 550e8400-e29b-41d4-a716-446655440010
       responses:
         '200':
           description: User profile
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/UserProfile'
-        '401':
-          description: Unauthorized
+                $ref: '#/components/schemas/UserMeResponse'
+        '400':
+          description: Invalid user ID format
           content:
             application/json:
               schema:
@@ -144,34 +149,258 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error fetching profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /internal/users:
+    get:
+      tags: [Internal]
+      operationId: getInternalUsersBatch
+      summary: Batch look up usernames for a comma-separated list of user UUIDs
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: ids
+          in: query
+          required: false
+          description: Comma-separated list of user UUIDs
+          schema:
+            type: string
+            example: 550e8400-e29b-41d4-a716-446655440010,660e8400-e29b-41d4-a716-446655440011
+      responses:
+        '200':
+          description: Matching user records
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/InternalUserSummary'
+        '400':
+          description: Invalid user IDs in query parameter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Invalid or missing x-api-key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /internal/users/{id}:
+    get:
+      tags: [Internal]
+      operationId: getInternalUserById
+      summary: Look up a single user by UUID for sibling microservices
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: User UUID
+          schema:
+            type: string
+            format: uuid
+            example: 550e8400-e29b-41d4-a716-446655440010
+      responses:
+        '200':
+          description: User profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '400':
+          description: Invalid user ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Invalid or missing x-api-key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error during user lookup
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /internal/users/verify:
+    post:
+      tags: [Internal]
+      operationId: verifyInternalUserToken
+      summary: Verify a Bearer token for internal service handshakes
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: Authorization
+          in: header
+          required: true
+          description: Bearer token to verify
+          schema:
+            type: string
+            example: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.example
+      responses:
+        '200':
+          description: Token verified for active user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerifyTokenResponse'
+        '400':
+          description: Token is required or user ID is invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing x-api-key or token does not match an active user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error during token verification
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
 components:
   securitySchemes:
     ApiKeyAuth:
       type: apiKey
       in: header
       name: x-api-key
+
   schemas:
-    UserProfile:
+    HealthResponse:
       type: object
+      required: [service, status]
       properties:
-        user_id:
+        service:
           type: string
-          format: uuid
+          example: user-service
+        status:
+          type: string
+          example: ok
+
+    AuthCredentials:
+      type: object
+      required: [username, password]
+      properties:
         username:
           type: string
-        email:
+          example: test_user_one
+        password:
           type: string
+          format: password
+          example: secret123
+
+    UserProfile:
+      type: object
+      required: [id, username, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+        username:
+          type: string
+          example: test_user_one
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-09T20:00:00.000Z'
+
     AuthResponse:
       type: object
+      required: [message, user, token]
       properties:
-        token:
+        message:
           type: string
+          example: User registered successfully.
         user:
           $ref: '#/components/schemas/UserProfile'
+        token:
+          type: string
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.example.signature
+
+    UserMeResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: '#/components/schemas/UserProfile'
+
+    InternalUserSummary:
+      type: object
+      required: [id, username]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+        username:
+          type: string
+          example: test_user_one
+
+    VerifiedUser:
+      type: object
+      required: [id, username]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+        username:
+          type: string
+          example: test_user_one
+        email:
+          type: string
+          nullable: true
+          example: test_user_one@example.com
+        role:
+          type: string
+          nullable: true
+          example: member
+
+    VerifyTokenResponse:
+      type: object
+      required: [valid, user]
+      properties:
+        valid:
+          type: boolean
+          example: true
+        user:
+          $ref: '#/components/schemas/VerifiedUser'
+
     ErrorResponse:
       type: object
       required: [error]
       properties:
         error:
           type: string
-          example: Invalid or missing x-api-key.
+          example: Unauthorized internal request
