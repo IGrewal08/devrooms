@@ -1,48 +1,50 @@
 # yaml-language-server: $schema=https://spec.openapis.org/oas/3.0/schema/2024-10-18
 openapi: 3.0.3
 
-
 info:
   title: DevRooms Room Service API
   version: 1.0.0
   description: Internal microservice managing rooms, room memberships, invites, and chat messages in PostgreSQL.
   license:
     name: MIT
+
 servers:
   - url: http://localhost:4002
     description: Local room-service
+
 tags:
   - name: Health
+    description: Service health check
   - name: Rooms
+    description: Room CRUD endpoints
   - name: Members
+    description: Room membership management and user-service enrichment
   - name: Messages
+    description: Room chat message CRUD endpoints
   - name: Invites
+    description: Invite generation and room join endpoints
   - name: Internal
+    description: Service-to-service endpoints protected by x-api-key
+
 paths:
   /health:
     get:
       tags: [Health]
       operationId: getRoomServiceHealth
-      summary: Health check
+      summary: Service health check
       responses:
         '200':
           description: Room service is healthy
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  status:
-                    type: string
-                    example: ok
-                  service:
-                    type: string
-                    example: room-service
+                $ref: '#/components/schemas/HealthResponse'
+
   /rooms:
     get:
       tags: [Rooms]
       operationId: listRoomsInternal
-      summary: List rooms for x-user-id
+      summary: List all rooms for x-user-id
       security:
         - ApiKeyAuth: []
       parameters:
@@ -57,7 +59,13 @@ paths:
                 items:
                   $ref: '#/components/schemas/Room'
         '401':
-          description: Missing API key or user identity
+          description: Missing user identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to fetch rooms
           content:
             application/json:
               schema:
@@ -65,7 +73,7 @@ paths:
     post:
       tags: [Rooms]
       operationId: createRoomInternal
-      summary: Create a room
+      summary: Create a room and assign the creator as OWNER
       security:
         - ApiKeyAuth: []
       parameters:
@@ -84,22 +92,29 @@ paths:
               schema:
                 $ref: '#/components/schemas/Room'
         '400':
-          description: Title required
+          description: Title is a required field
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
-          description: Unauthorized
+          description: Missing user identity
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /rooms/{id}:
     get:
       tags: [Rooms]
       operationId: getRoomInternal
-      summary: Get room details
+      summary: Get details for a specific room
       security:
         - ApiKeyAuth: []
       parameters:
@@ -111,12 +126,21 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  data:
-                    $ref: '#/components/schemas/Room'
+                $ref: '#/components/schemas/RoomDetailResponse'
+        '400':
+          description: Invalid room ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing user identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Not a member
+          description: Not a member of this room
           content:
             application/json:
               schema:
@@ -127,10 +151,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to fetch room
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     patch:
       tags: [Rooms]
       operationId: updateRoomInternal
-      summary: Update room (Owner only)
+      summary: Update room title or description (Owner only)
       security:
         - ApiKeyAuth: []
       parameters:
@@ -141,7 +171,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/RoomInput'
+              $ref: '#/components/schemas/RoomUpdateInput'
       responses:
         '200':
           description: Updated room
@@ -150,13 +180,31 @@ paths:
               schema:
                 $ref: '#/components/schemas/Room'
         '400':
-          description: Invalid title
+          description: Invalid room ID or empty title
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing user identity
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Owner required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Room not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to update room
           content:
             application/json:
               schema:
@@ -164,7 +212,7 @@ paths:
     delete:
       tags: [Rooms]
       operationId: deleteRoomInternal
-      summary: Delete room (Owner only)
+      summary: Delete a room and cascade related records (Owner only)
       security:
         - ApiKeyAuth: []
       parameters:
@@ -172,18 +220,37 @@ paths:
         - $ref: '#/components/parameters/RoomId'
       responses:
         '204':
-          description: Deleted
+          description: Room deleted
+        '400':
+          description: Invalid room ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing user identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Owner required
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to delete room
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /rooms/{id}/members:
     get:
       tags: [Members]
       operationId: getRoomMembersInternal
-      summary: List room members
+      summary: List room members enriched via user-service
       security:
         - ApiKeyAuth: []
       parameters:
@@ -191,24 +258,43 @@ paths:
         - $ref: '#/components/parameters/RoomId'
       responses:
         '200':
-          description: Members
+          description: List of room members
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/RoomMember'
-        '403':
-          description: Not a member
+        '400':
+          description: Invalid room ID
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing user identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Not a member of this room
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Could not load usernames from user-service
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /rooms/{id}/members/me:
     delete:
       tags: [Members]
       operationId: leaveRoomInternal
-      summary: Leave room
+      summary: Leave a room (non-owner members)
       security:
         - ApiKeyAuth: []
       parameters:
@@ -218,41 +304,80 @@ paths:
         '204':
           description: Left room
         '400':
-          description: Owner cannot leave
+          description: Invalid room ID or owner cannot leave
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing user identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Not a member of this room
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to leave room
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /rooms/{id}/members/{memberId}:
     delete:
       tags: [Members]
       operationId: kickRoomMemberInternal
-      summary: Remove a member (Owner only)
+      summary: Remove a member from a room (Owner only)
       security:
         - ApiKeyAuth: []
       parameters:
         - $ref: '#/components/parameters/UserIdHeader'
         - $ref: '#/components/parameters/RoomId'
-        - name: memberId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
+        - $ref: '#/components/parameters/MemberId'
       responses:
         '204':
           description: Member removed
+        '400':
+          description: Invalid user ID or cannot remove owner/self
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing user identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Owner required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: User is not a member
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to remove member
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /rooms/{id}/messages:
     get:
       tags: [Messages]
       operationId: getRoomMessagesInternal
-      summary: Get paginated room messages
+      summary: Get paginated room messages (newest first)
       security:
         - ApiKeyAuth: []
       parameters:
@@ -260,11 +385,17 @@ paths:
         - $ref: '#/components/parameters/RoomId'
         - name: limit
           in: query
+          required: false
+          description: Maximum number of messages (1-100)
           schema:
             type: integer
+            minimum: 1
+            maximum: 100
             default: 50
         - name: before
           in: query
+          required: false
+          description: Cursor message UUID
           schema:
             type: string
             format: uuid
@@ -277,10 +408,34 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Message'
+        '400':
+          description: Invalid room ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing user identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Not a member of this room
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to fetch messages
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     post:
       tags: [Messages]
       operationId: postRoomMessageInternal
-      summary: Create message in a room
+      summary: Create a chat message in a room
       security:
         - ApiKeyAuth: []
       parameters:
@@ -291,65 +446,89 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              required: [body]
-              properties:
-                body:
-                  type: string
+              $ref: '#/components/schemas/MessageInput'
       responses:
         '201':
           description: Message created
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Message'
+                $ref: '#/components/schemas/MessageMutation'
         '400':
-          description: Invalid message length
+          description: Invalid message length or room ID
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing user identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Not a member of this room
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to post message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /rooms/{id}/messages/{messageId}:
     patch:
       tags: [Messages]
       operationId: editRoomMessageInternal
-      summary: Edit message (author only)
+      summary: Edit a message (Author only)
       security:
         - ApiKeyAuth: []
       parameters:
         - $ref: '#/components/parameters/UserIdHeader'
         - $ref: '#/components/parameters/RoomId'
-        - name: messageId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
+        - $ref: '#/components/parameters/MessageId'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [body]
-              properties:
-                body:
-                  type: string
+              $ref: '#/components/schemas/MessageInput'
       responses:
         '200':
           description: Updated message
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Message'
+                $ref: '#/components/schemas/MessageMutation'
+        '400':
+          description: Invalid message ID or message body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing user identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Author only
+          description: Only the author can edit
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Message not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to update message
           content:
             application/json:
               schema:
@@ -357,23 +536,30 @@ paths:
     delete:
       tags: [Messages]
       operationId: deleteRoomMessageInternal
-      summary: Delete message (author only)
+      summary: Delete a message (Author only)
       security:
         - ApiKeyAuth: []
       parameters:
         - $ref: '#/components/parameters/UserIdHeader'
         - $ref: '#/components/parameters/RoomId'
-        - name: messageId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
+        - $ref: '#/components/parameters/MessageId'
       responses:
         '204':
           description: Message deleted
+        '400':
+          description: Invalid message ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing user identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Author only
+          description: Only the author can delete
           content:
             application/json:
               schema:
@@ -384,11 +570,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to delete message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /rooms/{id}/invites:
     post:
       tags: [Invites]
       operationId: createInviteInternal
-      summary: Create invite code (Owner only)
+      summary: Create a 2-minute invite code (Owner only)
       security:
         - ApiKeyAuth: []
       parameters:
@@ -400,18 +593,37 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  code:
-                    type: string
-                  expires_at:
-                    type: string
-                    format: date-time
+                $ref: '#/components/schemas/InviteResponse'
+        '400':
+          description: Invalid room ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing user identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Owner required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to create invite
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /invites/join:
     post:
       tags: [Invites]
       operationId: joinInviteInternal
-      summary: Consume invite code to join room
+      summary: Consume a valid invite code to join a room
       security:
         - ApiKeyAuth: []
       parameters:
@@ -421,30 +633,39 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              required: [code]
-              properties:
-                code:
-                  type: string
+              $ref: '#/components/schemas/JoinInviteInput'
       responses:
         '201':
           description: Joined room
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  roomId:
-                    type: string
-                    format: uuid
-                  role:
-                    type: string
-        '410':
-          description: Invite invalid or expired
+                $ref: '#/components/schemas/JoinInviteResponse'
+        '400':
+          description: Code is required
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing user identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '410':
+          description: Invite is invalid or expired
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to join room with invite
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /internal/rooms/{id}/messages:
     get:
       tags: [Internal]
@@ -456,11 +677,17 @@ paths:
         - $ref: '#/components/parameters/RoomId'
         - name: limit
           in: query
+          required: false
+          description: Maximum number of messages (1-100)
           schema:
             type: integer
+            minimum: 1
+            maximum: 100
             default: 50
         - name: before
           in: query
+          required: false
+          description: Cursor message UUID
           schema:
             type: string
             format: uuid
@@ -473,17 +700,76 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Message'
+        '400':
+          description: Invalid room ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Invalid or missing x-api-key
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to fetch room messages
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags: [Internal]
+      operationId: postInternalRoomMessage
+      summary: Service-to-service endpoint for ai-service to post a summary message into a room
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserIdHeader'
+        - $ref: '#/components/parameters/RoomId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalMessageInput'
+      responses:
+        '201':
+          description: Internal message created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalMessageResponse'
+        '400':
+          description: Missing userId or message body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Invalid x-api-key or missing user identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Not a member of this room
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to create room message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /internal/rooms/{id}/members/{userId}:
     get:
       tags: [Internal]
       operationId: checkInternalMembership
-      summary: Service-to-service membership check
+      summary: Service-to-service room membership verification
       security:
         - ApiKeyAuth: []
       parameters:
@@ -491,184 +777,357 @@ paths:
         - name: userId
           in: path
           required: true
+          description: User UUID
           schema:
             type: string
             format: uuid
+            example: 550e8400-e29b-41d4-a716-446655440010
       responses:
         '200':
           description: Membership record
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  roomId:
-                    type: string
-                    format: uuid
-                  userId:
-                    type: string
-                    format: uuid
-                  role:
-                    type: string
-        '404':
-          description: Not a member
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /internal/users/{id}:
-    get:
-      tags: [Internal]
-      operationId: getInternalUser
-      summary: Service-to-service user lookup
-      security:
-        - ApiKeyAuth: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        '200':
-          description: User info
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  user_id:
-                    type: string
-                    format: uuid
-                  username:
-                    type: string
-                  created_at:
-                    type: string
-                    format: date-time
-        '404':
-          description: User not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /internal/users/verify:
-    post:
-      tags: [Internal]
-      operationId: verifyInternalUser
-      summary: Verify whether a user UUID exists
-      security:
-        - ApiKeyAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [userId]
-              properties:
-                userId:
-                  type: string
-                  format: uuid
-      responses:
-        '200':
-          description: Verification result
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  exists:
-                    type: boolean
+                $ref: '#/components/schemas/InternalMembershipResponse'
         '400':
-          description: Invalid UUID
+          description: Invalid room ID or user ID
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Invalid or missing x-api-key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: User is not a member of this room
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Failed to verify room membership
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
 components:
   securitySchemes:
     ApiKeyAuth:
       type: apiKey
       in: header
       name: x-api-key
+
   parameters:
     UserIdHeader:
       name: x-user-id
       in: header
       required: true
+      description: Gateway-verified user UUID
       schema:
         type: string
         format: uuid
+        example: 550e8400-e29b-41d4-a716-446655440010
     RoomId:
       name: id
       in: path
       required: true
+      description: Room UUID
       schema:
         type: string
         format: uuid
+        example: 550e8400-e29b-41d4-a716-446655440000
+    MemberId:
+      name: memberId
+      in: path
+      required: true
+      description: Target member user UUID
+      schema:
+        type: string
+        format: uuid
+        example: 660e8400-e29b-41d4-a716-446655440001
+    MessageId:
+      name: messageId
+      in: path
+      required: true
+      description: Message UUID
+      schema:
+        type: string
+        format: uuid
+        example: 770e8400-e29b-41d4-a716-446655440002
+
   schemas:
+    HealthResponse:
+      type: object
+      required: [status, service]
+      properties:
+        status:
+          type: string
+          example: ok
+        service:
+          type: string
+          example: room-service
+
     RoomInput:
       type: object
       required: [title]
       properties:
         title:
           type: string
+          minLength: 1
+          maxLength: 255
+          example: Frontend
         description:
           type: string
+          maxLength: 255
+          nullable: true
+          example: Frontend system design notes, sequences, and API contracts.
+
+    RoomUpdateInput:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 255
+          example: Frontend Architecture
+        description:
+          type: string
+          maxLength: 255
+          nullable: true
+          example: Updated room description.
+
     Room:
       type: object
+      required: [room_id, owner_id, title, created_at]
       properties:
         room_id:
           type: string
           format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
         owner_id:
           type: string
           format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
         title:
           type: string
+          example: Frontend
         description:
           type: string
           nullable: true
+          example: Frontend system design notes, sequences, and API contracts.
         role:
           type: string
+          enum: [OWNER, MEMBER]
+          example: OWNER
         created_at:
           type: string
           format: date-time
+          example: '2026-12-09T20:05:00.000Z'
+
+    RoomDetailResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Room'
+
     RoomMember:
       type: object
+      required: [user_id, role, joined_at]
       properties:
         user_id:
           type: string
           format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
         username:
           type: string
+          nullable: true
+          example: test_user_one
         role:
           type: string
-        joined_on:
+          enum: [OWNER, MEMBER]
+          example: OWNER
+        joined_at:
           type: string
           format: date-time
+          example: '2026-12-09T20:05:00.000Z'
+
+    MessageInput:
+      type: object
+      required: [body]
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          example: Let us map out our APIs for the users schema.
+
     Message:
       type: object
+      required: [message_id, room_id, poster_id, body, created_at]
       properties:
         message_id:
           type: string
           format: uuid
+          example: 770e8400-e29b-41d4-a716-446655440002
         room_id:
           type: string
           format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
         poster_id:
           type: string
           format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
         body:
           type: string
+          example: Let us map out our APIs for the users schema.
         created_at:
           type: string
           format: date-time
+          example: '2026-12-09T20:10:00.000Z'
+
+    MessageMutation:
+      type: object
+      required: [message_id, room_id, poster_id, message, created_at]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+          example: 770e8400-e29b-41d4-a716-446655440002
+        room_id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
+        poster_id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+        message:
+          type: string
+          example: Let us map out our APIs for the users schema.
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-09T20:10:00.000Z'
+
+    InternalMessageInput:
+      type: object
+      required: [userId, body]
+      properties:
+        userId:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+        poster_id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+        body:
+          type: string
+          example: Key discussion covered WebSocket auth and API contracts.
+        message:
+          type: string
+          example: Key discussion covered WebSocket auth and API contracts.
+        isAi:
+          type: boolean
+          default: true
+          example: true
+
+    InternalMessageResponse:
+      type: object
+      required: [id, room_id, poster_id, message, body, isAgent, is_ai, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 880e8400-e29b-41d4-a716-446655440003
+        room_id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
+        poster_id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+        message:
+          type: string
+          example: '[AI Summary] Key discussion covered WebSocket auth and API contracts.'
+        body:
+          type: string
+          example: '[AI Summary] Key discussion covered WebSocket auth and API contracts.'
+        client_message_id:
+          type: string
+          nullable: true
+          example: null
+        isAgent:
+          type: boolean
+          example: true
+        is_ai:
+          type: boolean
+          example: true
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-09T20:15:00.000Z'
+
+    InviteResponse:
+      type: object
+      required: [code, expires_at]
+      properties:
+        code:
+          type: string
+          example: INIT-ROOM-INVITE
+        expires_at:
+          type: string
+          format: date-time
+          example: '2026-12-09T20:12:00.000Z'
+
+    JoinInviteInput:
+      type: object
+      required: [code]
+      properties:
+        code:
+          type: string
+          example: INIT-ROOM-INVITE
+
+    JoinInviteResponse:
+      type: object
+      required: [roomId, role]
+      properties:
+        roomId:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
+        role:
+          type: string
+          enum: [OWNER, MEMBER]
+          example: MEMBER
+
+    InternalMembershipResponse:
+      type: object
+      required: [roomId, userId, role]
+      properties:
+        roomId:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
+        userId:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+        role:
+          type: string
+          enum: [OWNER, MEMBER]
+          example: OWNER
+
     ErrorResponse:
       type: object
       required: [error]
       properties:
         error:
           type: string
-          example: Invalid or missing x-api-key.
+          example: Unauthorized internal request
