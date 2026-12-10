@@ -1,128 +1,99 @@
 # yaml-language-server: $schema=https://spec.openapis.org/oas/3.0/schema/2024-10-18
-openapi: 3.0.0
+openapi: 3.0.3
 
 info:
   title: DevRooms AI Agent Service API
   version: 1.0.0
-  description: Internal agentic AI microservice that summarizes room discussions using Groq tool calling against room-service and wiki-service.
+  description: >-
+    Internal AI microservice running the DevAgent Groq tool-calling loop
+    (calling room-service and wiki-service with x-api-key), persisting summaries
+    in PostgreSQL (ai_db), and supporting AI_MODE=mock and graceful degradation.
   license:
     name: MIT
+
 servers:
   - url: http://localhost:4003
     description: Local ai-service
+
 tags:
   - name: Health
+    description: Service health and mock-mode status
   - name: Summaries
+    description: Room summary generation and persisted summary retrieval
+
 paths:
   /health:
     get:
       tags: [Health]
-      operationId: getAiHealth
-      summary: AI service health check
+      operationId: getAiServiceHealth
+      summary: Service health check
       responses:
         '200':
           description: AI service is healthy
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  service:
-                    type: string
-                    example: ai-service
-                  status:
-                    type: string
-                    example: ok
-                  port:
-                    type: integer
-                    example: 4003
-                  mockMode:
-                    type: boolean
-                  maxToolCalls:
-                    type: integer
-                    example: 5
+                $ref: '#/components/schemas/HealthResponse'
+
   /rooms/{id}/summary:
     get:
       tags: [Summaries]
-      operationId: getRoomSummaryInternal
-      summary: Run the summary agent for a room (GET)
+      operationId: getLatestRoomSummary
+      summary: Fetch the latest persisted room summary without invoking Groq
       security:
         - ApiKeyAuth: []
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-        - name: roomName
-          in: query
-          required: false
-          schema:
-            type: string
+        - $ref: '#/components/parameters/RoomId'
       responses:
         '200':
-          description: Validated AI room summary with tool trace
+          description: Latest persisted summary (or null if none exists yet)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/RoomSummaryResponse'
-        '400':
-          description: Invalid roomId or roomName
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                $ref: '#/components/schemas/PersistedRoomSummary'
         '401':
           description: Invalid or missing x-api-key
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '429':
-          description: Groq rate limit reached
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: AI provider unavailable
+          description: Failed to load room summary from ai_db
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
     post:
       tags: [Summaries]
-      operationId: createRoomSummaryInternal
-      summary: Run the summary agent for a room (POST)
+      operationId: createRoomSummary
+      summary: Generate, persist, and post a structured AI summary for a room
       security:
         - ApiKeyAuth: []
       parameters:
-        - name: id
-          in: path
-          required: true
+        - $ref: '#/components/parameters/RoomId'
+        - $ref: '#/components/parameters/UserIdHeader'
+        - name: roomName
+          in: query
+          required: false
+          description: Optional room display name fallback
           schema:
             type: string
-            format: uuid
+            maxLength: 120
       requestBody:
         required: false
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                roomName:
-                  type: string
-                  example: Backend Architecture
+              $ref: '#/components/schemas/RoomSummaryRequest'
       responses:
         '200':
-          description: Validated AI room summary with tool trace
+          description: Structured summary generated (live Groq or mock/degraded fallback)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RoomSummaryResponse'
         '400':
-          description: Invalid roomId or roomName
+          description: Missing roomId or roomName exceeds 120 characters
           content:
             application/json:
               schema:
@@ -134,83 +105,382 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Groq rate limit reached
+          description: AI provider rate-limited
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: AI provider unavailable
+          description: AI summary service is unavailable
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+
+  /rooms/{id}/summaries:
+    post:
+      tags: [Summaries]
+      operationId: createRoomSummaryPluralAlias
+      summary: Alias for generating a structured AI summary for a room
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+        - $ref: '#/components/parameters/UserIdHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoomSummaryRequest'
+      responses:
+        '200':
+          description: Structured summary generated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomSummaryResponse'
+        '400':
+          description: Invalid request parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Invalid or missing x-api-key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: AI provider rate-limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: AI summary service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /ai/rooms/{id}/summary:
+    post:
+      tags: [Summaries]
+      operationId: createRoomSummaryPrefixedAlias
+      summary: Prefixed alias for generating a structured AI summary for a room
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+        - $ref: '#/components/parameters/UserIdHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoomSummaryRequest'
+      responses:
+        '200':
+          description: Structured summary generated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomSummaryResponse'
+        '400':
+          description: Invalid request parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Invalid or missing x-api-key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: AI provider rate-limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: AI summary service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /summaries:
+    post:
+      tags: [Summaries]
+      operationId: createSummaryByBody
+      summary: Generate a structured AI summary by supplying roomId in the request body
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoomSummaryByBodyRequest'
+      responses:
+        '200':
+          description: Structured summary generated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomSummaryResponse'
+        '400':
+          description: roomId is required or roomName exceeds 120 characters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Invalid or missing x-api-key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: AI provider rate-limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: AI summary service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
 components:
   securitySchemes:
     ApiKeyAuth:
       type: apiKey
       in: header
       name: x-api-key
+
+  parameters:
+    RoomId:
+      name: id
+      in: path
+      required: true
+      description: Room UUID
+      schema:
+        type: string
+        format: uuid
+        example: 550e8400-e29b-41d4-a716-446655440000
+    UserIdHeader:
+      name: x-user-id
+      in: header
+      required: false
+      description: Authenticated user UUID forwarded by API Gateway
+      schema:
+        type: string
+        format: uuid
+        example: 550e8400-e29b-41d4-a716-446655440010
+
   schemas:
-    RoomSummaryResponse:
+    HealthResponse:
       type: object
-      required: [roomId, title, summary, points, definitions, toolsUsed, aiGenerated]
+      required: [service, status, port, mockMode, maxToolCalls]
+      properties:
+        service:
+          type: string
+          example: ai-service
+        status:
+          type: string
+          example: ok
+        port:
+          type: integer
+          example: 4003
+        mockMode:
+          type: boolean
+          example: true
+        maxToolCalls:
+          type: integer
+          example: 5
+
+    RoomSummaryRequest:
+      type: object
+      properties:
+        roomName:
+          type: string
+          maxLength: 120
+          example: Frontend
+        title:
+          type: string
+          maxLength: 120
+          example: Frontend
+        userId:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+
+    RoomSummaryByBodyRequest:
+      type: object
+      required: [roomId]
       properties:
         roomId:
           type: string
-        title:
-          type: string
-          example: Room summary
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
         roomName:
           type: string
-          example: Backend Architecture
-        dateLabel:
+          maxLength: 120
+          example: Frontend
+        title:
           type: string
-          example: December 3
+          maxLength: 120
+          example: Frontend
+        userId:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+
+    SummaryPoint:
+      type: object
+      required: [label, text]
+      properties:
+        label:
+          type: string
+          example: Key point
+        text:
+          type: string
+          example: Team finalized the API contracts for room messages and invites.
+
+    WikiDefinition:
+      type: object
+      required: [term, definition]
+      properties:
+        term:
+          type: string
+          example: PostgreSQL
+        definition:
+          type: string
+          example: PostgreSQL is a free and open-source relational database management system emphasizing extensibility and SQL compliance.
+        url:
+          type: string
+          nullable: true
+          example: 'https://en.wikipedia.org/wiki/PostgreSQL'
+
+    PersistedRoomSummary:
+      type: object
+      required: [roomId, summary]
+      properties:
+        roomId:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
         summary:
           type: string
-        points:
-          type: array
-          items:
-            type: object
-            properties:
-              label:
-                type: string
-              text:
-                type: string
-        definitions:
-          type: array
-          items:
-            type: object
-            properties:
-              term:
-                type: string
-              definition:
-                type: string
-              url:
-                type: string
-                nullable: true
-        toolsUsed:
-          type: array
-          items:
-            type: object
-            properties:
-              tool:
-                type: string
-                example: lookup_wikipedia_term
-              args:
-                type: object
-        toolCallsUsed:
-          type: integer
-          example: 3
+          nullable: true
+          example: Team kicked off the room and confirmed internal readiness for AI summaries.
         aiGenerated:
           type: boolean
           example: true
-        mock:
+        generatedAt:
+          type: string
+          format: date-time
+          example: '2026-12-09T20:15:00.000Z'
+
+    PostedSummaryMessage:
+      type: object
+      nullable: true
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 880e8400-e29b-41d4-a716-446655440003
+        room_id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
+        poster_id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440010
+        message:
+          type: string
+          example: '[AI Summary] Team reviewed PostgreSQL schemas and WebSocket events.'
+        body:
+          type: string
+          example: '[AI Summary] Team reviewed PostgreSQL schemas and WebSocket events.'
+        isAgent:
+          type: boolean
+          example: true
+        is_ai:
+          type: boolean
+          example: true
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-09T20:15:00.000Z'
+
+    RoomSummaryResponse:
+      type: object
+      required:
+        - roomId
+        - roomName
+        - dateLabel
+        - title
+        - summary
+        - points
+        - definitions
+        - toolsUsed
+        - aiGenerated
+        - footerNote
+      properties:
+        roomId:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
+        roomName:
+          type: string
+          example: Frontend
+        dateLabel:
+          type: string
+          example: December 9
+        title:
+          type: string
+          example: Room summary
+        summary:
+          type: string
+          example: Team reviewed PostgreSQL schemas and WebSocket events.
+        points:
+          type: array
+          items:
+            $ref: '#/components/schemas/SummaryPoint'
+        definitions:
+          type: array
+          items:
+            $ref: '#/components/schemas/WikiDefinition'
+        toolsUsed:
+          type: array
+          items:
+            type: string
+          example:
+            - get_room_messages
+            - lookup_wikipedia_term
+        aiGenerated:
           type: boolean
           example: true
         footerNote:
           type: string
+          example: Generated by DevAgent via room-service & Wikipedia API
+        postedMessage:
+          $ref: '#/components/schemas/PostedSummaryMessage'
+        degraded:
+          type: boolean
+          example: false
+
     ErrorResponse:
       type: object
       required: [error]
