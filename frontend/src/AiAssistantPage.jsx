@@ -19,19 +19,28 @@ function normalizeToolsUsed(rawTools) {
     .filter(Boolean);
 }
 
+function extractText(value, fallback = '') {
+    if (typeof value === 'string') return value;
+    if (value && typeof value === 'object') {
+        return value.roomName || value.title || value.summary || value.text || fallback;
+    }
+    return fallback;
+}
+
 // format AI generated summary and details individually
 function normalizeSummary(raw, fallbackRoomName = 'Room') {
-  if (!raw) return null;
-  return {
-    ...raw,
-    roomName: raw.roomName || fallbackRoomName,
-    points: Array.isArray(raw.points) ? raw.points : [],
-    definitions: Array.isArray(raw.definitions) ? raw.definitions : [],
-    toolsUsed: normalizeToolsUsed(raw.toolsUsed),
-    aiGenerated: raw.aiGenerated !== false,
-    generatedAt: raw.generatedAt || new Date().toISOString(),
-  };
-}
+    if (!raw) return null;
+    return {
+        ...raw,
+        roomName: extractText(raw.roomName, fallbackRoomName),
+        summary: extractText(raw.summary, ''),
+        points: Array.isArray(raw.points) ? raw.points : [],
+        definitions: Array.isArray(raw.definitions) ? raw.definitions : [],
+        toolsUsed: normalizeToolsUsed(raw.toolsUsed),
+        aiGenerated: raw.aiGenerated !== false,
+        generatedAt: raw.generatedAt || new Date().toISOString(),
+    };
+} 
 
 // load summaries from localStorage
 function loadSavedSummaries() {
