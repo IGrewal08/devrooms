@@ -853,3 +853,18 @@
   font-size: 12px;
   line-height: 1.35;
 }
+.dr-search-matches {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+    max-height: 200px;
+    overflow-y: auto;
+}
+
+.dr-search-match-row {
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid #26282e;
+}
