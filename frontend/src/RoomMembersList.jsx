@@ -16,9 +16,7 @@ export default function RoomMembersList({
   hasActiveRoom = false,
   onInvite,
 }) {
-  const onlineCount = hasActiveRoom
-    ? members.filter((m) => m?.online !== false).length
-    : 0;
+  const onlineCount = members.filter((m) => Boolean(m.online)).length;
 
   return (
     <section className="dr-panel-section">
@@ -58,6 +56,12 @@ export default function RoomMembersList({
                 <span
                   className={`dr-presence-dot ${isOnline ? 'is-online' : ''}`}
                   title={isOnline ? 'Online' : 'Offline'}
+                  style={{
+                    backgroundColor: member.online ? '#22c55e' : '#ffffff',
+                    border: member.online
+                      ? 'none'
+                      : '1px solid rgba(15, 23, 42, 0.25)',
+                  }}
                 />
               </div>
             );
