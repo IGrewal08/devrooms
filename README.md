@@ -5,6 +5,7 @@ Real-time developer collaboration app built with React, Vite, Socket.IO, Express
 **Group Name:** Velocity Labs
 **Group Number:** 12
 **Team Members:** Inder Grewal, Vin Ong
+
 **Demo Video:** ``
 **Presentation Slides:** ``
 
