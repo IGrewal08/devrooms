@@ -70,7 +70,6 @@ npm start
 **Express Backend**
 -  `cd backend services`
 - `npm install`
-- `npm run seed`
 - `npm run start:backend`
 
 ## Features
