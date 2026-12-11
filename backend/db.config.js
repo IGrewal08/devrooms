@@ -51,7 +51,7 @@ export async function ensureDatabase({
       await adminClient.query(`CREATE DATABASE "${database}"`);
       console.log(`Created PostgreSQL database "${database}"`);
     }
-  } catch {
+  } catch (err) {
     throw new Error(
       'An issued occurred while trying to connect to postgres with adminClient.',
     );
