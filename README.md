@@ -68,7 +68,8 @@ npm start
 - Open `http://localhost:5173/`
 
 **Express Backend**
-- From the project root (`devrooms/`):
+-  `cd backend services`
+- `npm install`
 - `npm run seed`
 - `npm run start:backend`
 
