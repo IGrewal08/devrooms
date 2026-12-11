@@ -19,7 +19,7 @@ export default function Sidebar({
   onRoomJoined,
   onOpenSettings,
 }) {
-  const [projects] = useState([]);
+
   const [newRoomName, setNewRoomName] = useState('');
   const [busyCreate, setBusyCreate] = useState(false);
   const [deletingId, setDeletingId] = useState(null);

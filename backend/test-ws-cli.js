@@ -1,7 +1,7 @@
 import readline from 'node:readline';
 import { io } from 'socket.io-client';
 
-const GATEWAY = process.env.GATEWAY_URL || 'http://localhost:4000';
+const GATEWAY = process.env.GATEWAY_URL || 'http://localhost:3000';
 const [, , username, password, roomIdArg] = process.argv;
 
 if (!username || !password) {
