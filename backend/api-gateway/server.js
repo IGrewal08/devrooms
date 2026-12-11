@@ -29,6 +29,7 @@ const SERVICES = {
   wiki: process.env.WIKI_SERVICE_URL || 'http://localhost:4004',
 };
 
+// evaluate user payload and return a formatted object
 const sendSchema = {
   safeParse(payload) {
     const roomId = payload?.roomId;
@@ -120,6 +121,7 @@ async function forward(res, serviceName, path, options = {}) {
   }
 }
 
+// attach websocket and attached socket.io event listeners (emits)
 function attachSocket(httpServer) {
   const io = new Server(httpServer, {
     cors: { origin: ALLOWED_ORIGINS },
@@ -143,6 +145,7 @@ function attachSocket(httpServer) {
     }
   });
 
+  // user connects to socket
   io.on('connection', (socket) => {
     console.log(
       '[gateway] connected socket=',
@@ -155,6 +158,7 @@ function attachSocket(httpServer) {
     // per-user room, so the gateway can remove a kicked user from room
     socket.join(`user:${userId}`);
 
+    // for room join emits
     socket.on('room:join', async ({ roomId } = {}, ack) => {
       console.log(
         '[gateway] room:join from userId=',
@@ -184,6 +188,7 @@ function attachSocket(httpServer) {
       }
     });
 
+    // for room leave emits
     socket.on('room:leave', async ({ roomId } = {}, ack) => {
       try {
         await socket.leave(`room:${roomId}`);
@@ -204,6 +209,7 @@ function attachSocket(httpServer) {
       }
     });
 
+    // for chat emits
     socket.on('chat:send', async (payload, ack) => {
       const parsed = sendSchema.safeParse(payload);
       if (!parsed.success) {
