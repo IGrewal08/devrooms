@@ -45,7 +45,9 @@ export default function ChatArea({
   const [savingRoom, setSavingRoom] = useState(false);
 
   const activeRoomId = getRoomId(currentRoom);
-  const chatLogRef = useRef(null);
+    const chatLogRef = useRef(null);
+
+
 
   // Map user UUIDs to usernames so messages render readable sender names
   const usernameById = useMemo(() => {
@@ -269,7 +271,7 @@ export default function ChatArea({
   }
 
   async function handleSaveRoomDetails(e) {
-    e.preventDefault(e);
+      e.preventDefault();
     const trimmedTitle = titleDraft.trim();
     if (!activeRoomId || !trimmedTitle || savingRoom) return;
 
