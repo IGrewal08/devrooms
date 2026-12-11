@@ -6,7 +6,7 @@
 
 const API_BASE_URL =
   import.meta.env.VITE_API_GATEWAY_URL || 'http://localhost:3000/api';
-const TOKEN_KEY = 'secret';
+const TOKEN_KEY = 'devrooms_token';
 
 export function getToken() {
   return localStorage.getItem(TOKEN_KEY);

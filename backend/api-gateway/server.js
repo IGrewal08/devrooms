@@ -17,6 +17,9 @@ const __dirname = path.dirname(__filename);
 const PORT = process.env.GATEWAY_PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'secret';
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+const ALLOWED_ORIGINS = [CLIENT_ORIGIN, /^http:\/\/localhost:517[3-9]$/].filter(
+  Boolean,
+);
 const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
 
 const SERVICES = {
@@ -26,12 +29,23 @@ const SERVICES = {
   wiki: process.env.WIKI_SERVICE_URL || 'http://localhost:4004',
 };
 
+const sendSchema = {
+  safeParse(payload) {
+    const roomId = payload?.roomId;
+    const body = typeof payload?.body === 'string' ? payload.body.trim() : '';
+    if (!roomId || !body) {
+      return { success: false };
+    }
+    return { success: true, data: { roomId: String(roomId), body } };
+  },
+};
+
 // create express server ensures only valid origins are accepted
 const app = express();
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(
   cors({
-    origin: [CLIENT_ORIGIN, /^http:\/\/localhost:517[3-9]$/].filter(Boolean),
+    origin: ALLOWED_ORIGINS,
   }),
 );
 app.use(express.json({ limit: '10kb' }));
@@ -108,21 +122,21 @@ async function forward(res, serviceName, path, options = {}) {
 
 function attachSocket(httpServer) {
   const io = new Server(httpServer, {
-    cors: { origin: CLIENT_ORIGIN },
+    cors: { origin: ALLOWED_ORIGINS },
     credentials: true,
   });
 
   // ensure same JWT check as REST but for WebSockets
   io.use((socket, next) => {
+    console.log(
+      '[gateway] socket auth token present:',
+      Boolean(socket.handshake.auth?.token),
+    );
     try {
-      const payload = jwt.verify(
-        socket.handshake.auth?.token,
-        process.env.JWT_SECRET,
-        {
-          algorithms: ['HS256'],
-        },
-      );
-      socket.data.userId = payload.sub;
+      const payload = jwt.verify(socket.handshake.auth?.token, JWT_SECRET, {
+        algorithms: ['HS256'],
+      });
+      socket.data.userId = payload.sub || payload.id;
       next();
     } catch {
       next(new Error('unauthorized'));
@@ -130,25 +144,40 @@ function attachSocket(httpServer) {
   });
 
   io.on('connection', (socket) => {
+    console.log(
+      '[gateway] connected socket=',
+      socket.id,
+      'userId=',
+      socket.data.userId,
+    );
     const { userId } = socket.data;
 
     // per-user room, so the gateway can remove a kicked user from room
     socket.join(`user:${userId}`);
 
     socket.on('room:join', async ({ roomId } = {}, ack) => {
+      console.log(
+        '[gateway] room:join from userId=',
+        socket.data.userId,
+        'roomId=',
+        roomId,
+      );
+      const normalizedRoomId = roomId != null ? String(roomId) : '';
+      if (!normalizedRoomId) {
+        return ack?.({ ok: false, error: 'Missing roomId' });
+      }
       try {
-        // call room service with callService router
         const { status } = await callService(
           'rooms',
-          `/rooms/${encodeURIComponent(roomId)}`,
+          `/rooms/${encodeURIComponent(normalizedRoomId)}`,
           { userId },
         );
         if (status !== 200) {
           return ack?.({ ok: false, error: 'Not a member of this room' });
         }
 
-        await socket.join(`room:${roomId}`);
-        await broadcastRoomPresence(io, roomId);
+        await socket.join(`room:${normalizedRoomId}`);
+        await broadcastRoomPresence(io, normalizedRoomId);
         ack?.({ ok: true });
       } catch {
         ack?.({ ok: false, error: 'Room service unavailable' });
@@ -217,9 +246,12 @@ async function saveAndBroadcast(io, roomId, userId, body) {
     }
 
     const message = data?.data || data;
-    io.to(`room:${roomId}`).emit('chat:message', data);
+    io.to(`room:${roomId}`).emit('chat:message', {
+      ...message,
+      room_id: message.room_id || message.roomId || roomId,
+    });
     return { ok: true, message };
-  } catch (error) {
+  } catch (err) {
     console.error('[saveAndBroadcast] Error:', err);
     return { ok: false, error: 'Failed to send message' };
   }
@@ -362,7 +394,7 @@ app.delete('/api/rooms/:id/members/me', async (req, res) => {
   try {
     const { status, data } = await callService(
       'rooms',
-      `/rooms/${encodeURIComponent(id)}/members/${encodeURIComponent(memberId)}`,
+      `/rooms/${encodeURIComponent(id)}/members/me}`,
       { method: 'DELETE', userId: req.userId },
     );
 
@@ -446,10 +478,11 @@ app.patch('/api/rooms/:id/messages/:messageId', async (req, res) => {
       { method: 'PATCH', body: req.body, userId: req.userId },
     );
 
+    const updated = data?.data || data;
     if (status === 200) {
-      io.to(`room:${id}`).emit('chat:message:updated', data);
+      io.to(`room:${id}`).emit('chat:message:updated', updated);
     }
-    res.status(status).json(data);
+    res.status(status).json(updated);
   } catch {
     res
       .status(502)

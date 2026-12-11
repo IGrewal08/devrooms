@@ -40,6 +40,18 @@ function App() {
   const appendChatMessageRef = useRef(null);
   const activeRoomId = getRoomId(currentRoom);
 
+  socket.on('connect', () => {
+    console.log(
+      '[client] connected id=',
+      socket.id,
+      'transport=',
+      socket.io.engine.transport.name,
+    );
+  });
+  socket.on('connect_error', (err) => {
+    console.error('[client] connect_error:', err.message, err.data);
+  });
+
   // Load initial rooms from backend API on mount uses callback to run function to get user & room data on mount
   const loadWorkspace = useCallback(async (isCancelled = () => false) => {
     // check for token on initial load
@@ -107,6 +119,7 @@ function App() {
 
     const joinActiveRoom = () => {
       socket.emit('room:join', { roomId: activeRoomId }, (res) => {
+        console.log('[client] room:join ack:', activeRoomId, res);
         if (res && !res.ok) {
           console.warn('room:join rejected:', res.error);
         }
