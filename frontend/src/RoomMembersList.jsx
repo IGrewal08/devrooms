@@ -1,3 +1,4 @@
+// Get the first initial of a users name or default to a empty string
 function getInitials(name = '?') {
   return String(name)
     .trim()
@@ -16,6 +17,7 @@ export default function RoomMembersList({
   hasActiveRoom = false,
   onInvite,
 }) {
+  // Counts the number of online members and displays
   const onlineCount = members.filter((m) => Boolean(m.online)).length;
 
   return (

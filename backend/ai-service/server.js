@@ -10,7 +10,7 @@ import { createDbPool } from '../db.config.js';
 dotenv.config({ path: '../.env' });
 
 const app = express();
-const PORT = process.env.AI_SERVICE_PORT || 4003;
+const PORT = Number(process.env.AI_SERVICE_PORT || 4003);
 const ROOM_SERVICE_URL =
   process.env.ROOM_SERVICE_URL || 'http://localhost:4002';
 const SERVICE_API_KEY = process.env.SERVICE_API_KEY || 'devrooms-internal-key';
@@ -29,6 +29,15 @@ const groq = AI_API_KEY ? new Groq({ apiKey: AI_API_KEY }) : null;
 const MAX_TOOL_CALLS = 5;
 const REQUEST_TIMEOUT_MS = 15000;
 const MAX_ROOM_NAME_LEN = 120;
+
+// Regex matching standard UUID strings
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Validates that a value is a properly formatted UUID string
+function isUuid(value) {
+  return typeof value === 'string' && UUID_RE.test(value);
+}
 
 app.use(cors());
 app.use(express.json({ limit: '64kb' }));
@@ -67,6 +76,7 @@ app.use((req, res, next) => {
   return next();
 });
 
+// Executes a fetch request with an AbortSignal timeout
 function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
   return fetch(url, {
     ...options,
@@ -82,6 +92,9 @@ async function getRoomMessages(roomId, limit = 50) {
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);
   const url = `${ROOM_SERVICE_URL}/internal/rooms/${encodeURIComponent(roomId)}/messages?limit=${safeLimit}`;
 
+  // Swallows body text read errors when formatting HTTP error details
+  const ignoreTextError = () => '';
+
   const response = await fetchWithTimeout(url, {
     headers: {
       'x-api-key': SERVICE_API_KEY,
@@ -89,22 +102,22 @@ async function getRoomMessages(roomId, limit = 50) {
   });
 
   if (!response.ok) {
-    const errText = await response.text().catch(() => '');
+    const errText = await response.text().catch(ignoreTextError);
     throw new Error(`room-service returned ${response.status}: ${errText}`);
   }
 
   const payload = await response.json();
   const rows = Array.isArray(payload) ? payload : payload.data || [];
 
-  return rows
-    .slice()
-    .reverse()
-    .map((msg) => ({
-      message_id: msg.message_id || msg.id,
-      poster_id: msg.poster_id || msg.username || 'unknown',
-      body: msg.body || msg.message || msg.content || '',
-      created_at: msg.created_at,
-    }));
+  // Reverses newest-first rows into chronological order and maps message fields
+  const mapChronologicalMessage = (msg) => ({
+    message_id: msg.message_id || msg.id,
+    poster_id: msg.poster_id || msg.username || 'unknown',
+    body: msg.body || msg.message || msg.content || '',
+    created_at: msg.created_at,
+  });
+
+  return rows.slice().reverse().map(mapChronologicalMessage);
 }
 
 /**
@@ -209,6 +222,7 @@ const TOOL_SCHEMAS = [
   },
 ];
 
+// Dispatches a named tool call requested by the model or mock summary agent
 async function executeTool(name, args = {}) {
   if (name === 'get_room_messages') {
     return getRoomMessages(args.roomId, args.limit);
@@ -243,16 +257,17 @@ function validateSummaryPayload(payload, fallbackDefinitions = []) {
     );
   }
 
+  // Filters and formats bullet points from the summary draft
+  const filterValidPoint = (p) =>
+    p && typeof p.text === 'string' && p.text.trim();
+  const formatPoint = (p) => ({
+    label:
+      typeof p.label === 'string' && p.label.trim() ? p.label.trim() : 'Note',
+    text: p.text.trim(),
+  });
+
   const points = Array.isArray(payload.points)
-    ? payload.points
-        .filter((p) => p && typeof p.text === 'string' && p.text.trim())
-        .map((p) => ({
-          label:
-            typeof p.label === 'string' && p.label.trim()
-              ? p.label.trim()
-              : 'Note',
-          text: p.text.trim(),
-        }))
+    ? payload.points.filter(filterValidPoint).map(formatPoint)
     : [];
 
   const definitionsSource =
@@ -260,16 +275,18 @@ function validateSummaryPayload(payload, fallbackDefinitions = []) {
       ? payload.definitions
       : fallbackDefinitions;
 
+  // Filters and normalizes term definitions
+  const filterValidDefinition = (d) =>
+    d && typeof d.term === 'string' && typeof d.definition === 'string';
+  const formatDefinition = (d) => ({
+    term: d.term.trim(),
+    definition: d.definition.trim(),
+    url: typeof d.url === 'string' ? d.url : null,
+  });
+
   const definitions = definitionsSource
-    .filter(
-      (d) =>
-        d && typeof d.term === 'string' && typeof d.definition === 'string',
-    )
-    .map((d) => ({
-      term: d.term.trim(),
-      definition: d.definition.trim(),
-      url: typeof d.url === 'string' ? d.url : null,
-    }));
+    .filter(filterValidDefinition)
+    .map(formatDefinition);
 
   return { title, summary, points, definitions };
 }
@@ -307,10 +324,14 @@ function detectTechTerms(messages) {
   ];
 
   const combinedText = messages.map((m) => m.body || '').join(' ');
-  return knownTerms.filter((term) => {
+
+  // Checks whether a known technology term appears as a word in the combined messages
+  const matchesTerm = (term) => {
     const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return new RegExp(`\\b${escaped}\\b`, 'i').test(combinedText);
-  });
+  };
+
+  return knownTerms.filter(matchesTerm);
 }
 
 /**
@@ -342,6 +363,13 @@ async function runMockSummaryAgent(roomId, roomName = 'Room') {
     day: 'numeric',
   });
 
+  // Extracts recent non-empty message bodies for the mock summary snippet
+  const recentSnippets = messages
+    .slice(-3)
+    .map((m) => m.body)
+    .filter(Boolean)
+    .join(' ');
+
   const rawDraft =
     messages.length === 0
       ? {
@@ -352,11 +380,7 @@ async function runMockSummaryAgent(roomId, roomName = 'Room') {
         }
       : {
           title: 'Room summary',
-          summary: `Key discussion in ${roomName} across ${messages.length} messages: ${messages
-            .slice(-3)
-            .map((m) => m.body)
-            .filter(Boolean)
-            .join(' ')}`,
+          summary: `Key discussion in ${roomName} across ${messages.length} messages: ${recentSnippets}`,
           points: [
             {
               label: 'Activity',
@@ -406,6 +430,7 @@ When finished calling tools, respond with ONLY a valid JSON object (no markdown 
     },
   ];
 
+  // Sends the conversation to Groq with optional tool definitions
   async function callModel(includeTools) {
     if (!groq) {
       throw new Error('GROQ_API_KEY is not configured.');
@@ -518,7 +543,7 @@ async function saveRoomSummary({ roomId, userId, content, modelUsed }) {
   }
 
   const cleanRoomId = roomId.trim();
-  const creatorId = userId || cleanRoomId;
+  const creatorId = isUuid(userId) ? userId : cleanRoomId;
   const summaryContent = String(content || '').trim();
 
   const inserted = await pool.query(
@@ -550,6 +575,10 @@ async function postSummaryToRoomChat({ roomId, userId, summaryText }) {
   if (!userId || !summaryText) return null;
 
   const url = `${ROOM_SERVICE_URL}/internal/rooms/${encodeURIComponent(roomId)}/messages`;
+
+  // Swallows body text read errors when formatting HTTP error details
+  const ignoreTextError = () => '';
+
   const res = await fetchWithTimeout(
     url,
     {
@@ -569,7 +598,7 @@ async function postSummaryToRoomChat({ roomId, userId, summaryText }) {
   );
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
+    const errText = await res.text().catch(ignoreTextError);
     throw new Error(
       `room-service internal message post failed (${res.status}): ${errText}`,
     );
@@ -583,6 +612,10 @@ async function postSummaryToRoomChat({ roomId, userId, summaryText }) {
  */
 app.get('/rooms/:id/summary', async (req, res) => {
   const roomId = req.params.id;
+  if (!isUuid(roomId)) {
+    return res.status(400).json({ error: 'Invalid room id.' });
+  }
+
   try {
     const result = await pool.query(
       `SELECT id, room_id, content, ai_model_used, generated_at
@@ -619,14 +652,23 @@ async function handleCreateSummary(req, res) {
     req.body?.roomName || req.body?.title || req.query?.roomName || 'Room';
   const userId = req.body?.userId || req.get('x-user-id') || null;
 
-  if (!roomId || typeof roomId !== 'string') {
-    return res.status(400).json({ error: 'roomId is required.' });
+  if (!roomId || typeof roomId !== 'string' || !isUuid(roomId.trim())) {
+    return res.status(400).json({ error: 'Valid roomId is required.' });
   }
   if (String(roomName).length > MAX_ROOM_NAME_LEN) {
     return res
       .status(400)
       .json({ error: `roomName exceeds ${MAX_ROOM_NAME_LEN} characters.` });
   }
+
+  // Logs chat post failures without throwing
+  const logChatPostError = (err) => {
+    console.error('[ai-service] Failed to post summary to chat:', err);
+    return null;
+  };
+
+  // Swallows errors when saving fallback summaries
+  const ignoreFallbackSaveError = () => {};
 
   try {
     const summaryResult =
@@ -646,10 +688,7 @@ async function handleCreateSummary(req, res) {
       roomId,
       userId,
       summaryText: summaryResult.summary,
-    }).catch((err) => {
-      console.error('[ai-service] Failed to post summary to chat:', err);
-      return null;
-    });
+    }).catch(logChatPostError);
 
     return res.status(200).json({
       ...summaryResult,
@@ -665,27 +704,21 @@ async function handleCreateSummary(req, res) {
     }
   }
 
-  // Graceful degradation when live AI fails (including 400 tool_use_failed)
+  // Graceful degradation when live AI fails
   try {
     const fallback = await runMockSummaryAgent(roomId, roomName);
-    await saveRoomSummary(pool, {
+    await saveRoomSummary({
       roomId,
       userId,
       content: fallback.summary,
       modelUsed: 'mock',
-    }).catch(() => {});
+    }).catch(ignoreFallbackSaveError);
 
     const postedMessage = await postSummaryToRoomChat({
       roomId,
       userId,
       summaryText: fallback.summary,
-    }).catch((err) => {
-      console.error(
-        '[ai-service] Failed to post fallback summary to chat:',
-        err,
-      );
-      return null;
-    });
+    }).catch(logChatPostError);
 
     return res.status(200).json({
       ...fallback,

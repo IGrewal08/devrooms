@@ -2,6 +2,7 @@ import { useState } from 'react';
 import UserProfileFooter from './UserProfileFooter';
 import { createRooms, deleteRoom, joinRoomWithInvite } from './api.js';
 
+// Extracts a normalized room identifier from a room object
 const getRoomId = (room) => room?.id || room?.room_id || null;
 
 /**
@@ -19,7 +20,6 @@ export default function Sidebar({
   onRoomJoined,
   onOpenSettings,
 }) {
-
   const [newRoomName, setNewRoomName] = useState('');
   const [busyCreate, setBusyCreate] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
@@ -74,6 +74,7 @@ export default function Sidebar({
     }
   }
 
+  // Prompts for an invite code, joins the room, and refreshes the rooms list
   async function handleJoinInvite() {
     const code = window.prompt('Enter room invite code:');
     if (!code || !code.trim()) return;
@@ -89,13 +90,17 @@ export default function Sidebar({
     }
   }
 
+  // Updates the new room input value as the user types
+  const handleNewRoomNameChange = (e) => {
+    setNewRoomName(e.target.value);
+  };
+
   return (
     <aside
       id="panel"
       className="dr-sidebar"
     >
       <div id="sidebarMain">
-        {/* Workspace selector card */}
         <div className="section dr-workspace-card">
           <div className="dr-workspace-icon">O</div>
           <div className="dr-workspace-meta">
@@ -104,7 +109,6 @@ export default function Sidebar({
           </div>
         </div>
 
-        {/* Active Rooms list */}
         <div className="section dr-sidebar-section">
           <div className="dr-section-header">
             <span className="dr-section-label">ACTIVE ROOMS</span>
@@ -116,10 +120,20 @@ export default function Sidebar({
               const roomId = getRoomId(room);
               const isActive = activeRoomId !== null && roomId === activeRoomId;
 
+              // Selects the clicked room in the workspace
+              const handleSelectRoom = () => {
+                handleChangeRoom?.(room);
+              };
+
+              // Deletes this specific room when its delete button is clicked
+              const handleRoomDeleteClick = (e) => {
+                handleDeleteRoom(e, room);
+              };
+
               return (
                 <li
                   key={roomId || index}
-                  onClick={() => handleChangeRoom?.(room)}
+                  onClick={handleSelectRoom}
                   className={`roomItem ${isActive ? 'dr-room-active' : ''}`}
                 >
                   <span className="dr-room-icon">&lt;/&gt;</span>
@@ -132,7 +146,7 @@ export default function Sidebar({
                   <button
                     type="button"
                     disabled={deletingId === roomId}
-                    onClick={(e) => handleDeleteRoom(e, room)}
+                    onClick={handleRoomDeleteClick}
                     title="Delete room"
                   >
                     {deletingId === roomId ? '...' : 'Delete'}
@@ -142,7 +156,6 @@ export default function Sidebar({
             })}
           </ul>
 
-          {/* Inline "New room name... +" form */}
           <form
             onSubmit={handleCreateRoom}
             className="dr-new-room-form"
@@ -150,7 +163,7 @@ export default function Sidebar({
             <input
               type="text"
               value={newRoomName}
-              onChange={(e) => setNewRoomName(e.target.value)}
+              onChange={handleNewRoomNameChange}
               placeholder="New room name..."
               className="dr-new-room-input"
             />
@@ -174,7 +187,6 @@ export default function Sidebar({
         </div>
       </div>
 
-      {/* Bottom tagline and authenticated user status bar */}
       <UserProfileFooter
         user={footerUser}
         onOpenSettings={onOpenSettings}

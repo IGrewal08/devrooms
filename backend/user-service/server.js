@@ -92,21 +92,18 @@ function signToken(user) {
 }
 
 /**
- * authorization for internal routes
+ * authorization for all internal service routes
  */
 function requireInternalAuth(req, res, next) {
-  const key = SERVICE_API_KEY;
   const providedKey = req.get('x-api-key');
 
-  if (!key || providedKey !== key) {
-    return res.status(401).json({ error: 'Unauthorized internal request ' });
+  if (!SERVICE_API_KEY || providedKey !== SERVICE_API_KEY) {
+    return res.status(401).json({ error: 'Unauthorized internal request.' });
   }
   return next();
 }
 
-/**
- * extract JWT token from HTTP header
- */
+// Extracts a Bearer token string from the Authorization header
 function extractToken(req) {
   const authHeader = req.headers['authorization'];
   const token =
@@ -116,12 +113,25 @@ function extractToken(req) {
   return token;
 }
 
+// Verifies a JWT and extracts its user ID claim, returning null if invalid
+function decodeUserIdFromToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  try {
+    const payload = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
+    return payload?.sub || payload?.id || null;
+  } catch {
+    return null;
+  }
+}
+
 app.get('/health', (req, res) => {
   return res.status(200).json({
     service: 'user-service',
     status: 'ok',
   });
 });
+
+app.use(requireInternalAuth);
 
 /**
  * POST /auth/register
@@ -132,7 +142,12 @@ app.post('/auth/register', async (req, res, next) => {
   try {
     const { username, password } = req.body || {};
 
-    if (!username || !password) {
+    if (
+      typeof username !== 'string' ||
+      typeof password !== 'string' ||
+      !username.trim() ||
+      !password.trim()
+    ) {
       return res.status(400).json({
         error: 'username and password are required.',
       });
@@ -159,7 +174,7 @@ app.post('/auth/register', async (req, res, next) => {
   } catch (err) {
     if (err.code === '23505') {
       return res.status(409).json({
-        error: 'An account with that email or username already exists.',
+        error: 'An account with that username already exists.',
       });
     }
     console.error('[registerUser] Error:', err);
@@ -177,7 +192,12 @@ app.post('/auth/login', async (req, res, next) => {
   try {
     const { username, password } = req.body || {};
 
-    if (!username || !password) {
+    if (
+      typeof username !== 'string' ||
+      typeof password !== 'string' ||
+      !username.trim() ||
+      !password
+    ) {
       return res.status(400).json({
         error: 'username and password are required.',
       });
@@ -215,8 +235,7 @@ app.post('/auth/login', async (req, res, next) => {
     });
   } catch (err) {
     console.error('[loginUser] Error:', err);
-    err.exposeMessage =
-      'Internal server error during login. Ensure Postgres Database is running.';
+    err.exposeMessage = 'Internal server error during login.';
     return next(err);
   }
 });
@@ -227,10 +246,9 @@ app.post('/auth/login', async (req, res, next) => {
  */
 app.get('/users/me', async (req, res, next) => {
   try {
-    // Prefer gateway-forwarded user ID; fall back to stub token for direct testing
     const gatewayUserId = req.headers['x-user-id'];
     const token = extractToken(req);
-    const userId = gatewayUserId || parseStubToken(token);
+    const userId = gatewayUserId || decodeUserIdFromToken(token);
 
     if (!isUuid(userId)) {
       return res.status(400).json({
@@ -240,9 +258,9 @@ app.get('/users/me', async (req, res, next) => {
 
     const result = await pool.query(
       `SELECT id, username, created_at
-      FROM users
-      WHERE id = $1
-      LIMIT 1`,
+       FROM users
+       WHERE id = $1
+       LIMIT 1`,
       [userId],
     );
 
@@ -262,38 +280,39 @@ app.get('/users/me', async (req, res, next) => {
  * GET /internal/users?ids=<uuid>,<uuid>
  * Get a list of users and ensures each user is a valid and existing user
  */
-app.get('/internal/users', requireInternalAuth, async (req, res, next) => {
+app.get('/internal/users', async (req, res, next) => {
   try {
-    // get query parameters from url
+    // Splits and trims comma-separated user IDs from the query string
     const rawIds = String(req.query.ids || '')
       .split(',')
       .map((id) => id.trim())
       .filter(Boolean);
 
     if (rawIds.length === 0) {
-      return res.json([]);
+      return res.status(200).json([]);
     }
 
-    // validate every ID as a UUID
-    const validIds = [...new Set(rawIds.filter((id) => isUuid(id)))];
-
-    if (validIds.length === 0) {
+    // Checks whether any provided ID is not a valid UUID
+    const hasInvalidId = rawIds.some((id) => !isUuid(id));
+    if (hasInvalidId) {
       return res
         .status(400)
-        .json({ error: 'Invalid user IDs in query parameter' });
+        .json({ error: 'Invalid user IDs in query parameter.' });
     }
+
+    const validIds = [...new Set(rawIds)];
 
     const result = await pool.query(
       `SELECT id, username
-      FROM users
-      WHERE id = ANY($1::uuid[])`,
+       FROM users
+       WHERE id = ANY($1::uuid[])`,
       [validIds],
     );
 
-    return res.json(result.rows);
+    return res.status(200).json(result.rows);
   } catch (err) {
-    console.error('Issues identifying all user validity', err);
-    err.exposeMessage = `Issue fetching all members ${req.query.ids.split(', ')}`;
+    console.error('[getInternalUsers] Error:', err);
+    err.exposeMessage = 'Internal server error fetching users.';
     return next(err);
   }
 });
@@ -302,26 +321,26 @@ app.get('/internal/users', requireInternalAuth, async (req, res, next) => {
  * GET /internal/users/:id
  * Internal microservice endpoint called by sibling services to look up user info.
  */
-app.get('/internal/users/:id', requireInternalAuth, async (req, res, next) => {
+app.get('/internal/users/:id', async (req, res, next) => {
   if (!isUuid(req.params.id)) {
-    return res.status(400).json({ error: 'Invalid user id' });
+    return res.status(400).json({ error: 'Invalid user id.' });
   }
 
   try {
     const result = await pool.query(
-      'SELECT id, username, created_at, FROM users WHERE id = $1',
+      'SELECT id, username, created_at FROM users WHERE id = $1',
       [req.params.id],
     );
 
     if (!result.rows[0]) {
-      return res.status(404).json({ error: 'User not found' });
+      return res.status(404).json({ error: 'User not found.' });
     }
 
-    res.json(result.rows[0]);
+    return res.status(200).json(result.rows[0]);
   } catch (err) {
     console.error('[getInternalUserById] Error:', err);
     err.exposeMessage = 'Internal server error during user lookup.';
-    next(err);
+    return next(err);
   }
 });
 
@@ -333,51 +352,45 @@ app.get('/internal/users/:id', requireInternalAuth, async (req, res, next) => {
  * TODO (JWT): Replace parseStubToken(token) with jwt.verify(token, process.env.JWT_SECRET)
  *             and handle TokenExpiredError / JsonWebTokenError cleanly.
  */
-app.post(
-  '/internal/users/verify',
-  requireInternalAuth,
-  async (req, res, next) => {
-    const token = extractToken(req);
+app.post('/internal/users/verify', async (req, res, next) => {
+  const token = req.body?.token || extractToken(req);
 
-    if (!token) {
-      return res.status(400).json({
-        valid: false,
-        error: 'Token is required for verification.',
+  if (!token || typeof token !== 'string') {
+    return res.status(400).json({
+      error: 'Token is required for verification.',
+    });
+  }
+
+  const userId = decodeUserIdFromToken(token);
+  if (!isUuid(userId)) {
+    return res.status(401).json({ error: 'Invalid or expired token.' });
+  }
+
+  try {
+    const result = await pool.query(
+      `SELECT id, username, created_at
+       FROM users
+       WHERE id = $1
+       LIMIT 1`,
+      [userId],
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(401).json({
+        error: 'Token does not match an active user.',
       });
     }
 
-    const userId = parseStubToken(token);
-    if (!isUuid(userId)) {
-      return req.status(400).json({ error: 'userId must be UUID' });
-    }
-
-    try {
-      const result = await pool.query(
-        `SELECT id, username, email, role
-      FROM users
-      WHERE id = $1
-      LIMIT 1`,
-        [userId],
-      );
-
-      if (result.rows.length === 0) {
-        return res.status(401).json({
-          valid: false,
-          error: 'Token does not match an active user.',
-        });
-      }
-
-      return res.status(200).json({
-        valid: true,
-        user: result.rows[0],
-      });
-    } catch (err) {
-      console.error('[verifyInternalToken] Error:', err);
-      err.exposeMessage = `Internal server error during token verification`;
-      return next(err);
-    }
-  },
-);
+    return res.status(200).json({
+      valid: true,
+      user: result.rows[0],
+    });
+  } catch (err) {
+    console.error('[verifyInternalToken] Error:', err);
+    err.exposeMessage = 'Internal server error during token verification.';
+    return next(err);
+  }
+});
 
 // catch all other errors
 app.use((err, req, res, next) => {

@@ -8,9 +8,12 @@ import jwt from 'jsonwebtoken';
 import { Server } from 'socket.io';
 import swaggerUi from 'swagger-ui-express';
 import YAML from 'yaml';
+import dotenv from 'dotenv';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 // Load .env values
 const PORT = process.env.GATEWAY_PORT || 3000;
@@ -71,7 +74,7 @@ const qs = (req) =>
 // ---------- Callback: for socket handlers & forward.js to call upstream services ----------
 export async function callService(
   serviceName,
-  path,
+  requestPath,
   { method = 'GET', body, userId } = {},
 ) {
   const headers = { 'Content-Type': 'application/json' };
@@ -80,7 +83,7 @@ export async function callService(
     headers['x-api-key'] = SERVICE_API_KEY;
   }
 
-  const upstream = await fetch(`${SERVICES[serviceName]}${path}`, {
+  const upstream = await fetch(`${SERVICES[serviceName]}${requestPath}`, {
     method,
     headers,
     body:
@@ -103,16 +106,20 @@ export async function callService(
 }
 
 // ---------- Helper: forward a request to a service ----------
-async function forward(res, serviceName, path, options = {}) {
+async function forward(res, serviceName, requestPath, options = {}) {
   try {
-    const { status, data } = await callService(serviceName, path, options);
+    const { status, data } = await callService(
+      serviceName,
+      requestPath,
+      options,
+    );
     if (status === 204) {
       return res.status(204).end();
     }
     return res.status(status).json(data);
   } catch {
     console.error(
-      `[gateway] Error forwarding to ${serviceName}${path} service.`,
+      `[gateway] Error forwarding to ${serviceName}${requestPath} service.`,
     );
     return res.status(502).json({
       error: `The API Gateway could not reach the ${serviceName} service.`,
@@ -126,50 +133,35 @@ function attachSocket(httpServer) {
     cors: { origin: ALLOWED_ORIGINS, credentials: true },
   });
 
-  // ensure same JWT check as REST but for WebSockets
-  socketServer.use((socket, next) => {
-    console.log(
-      '[gateway] socket auth token present:',
-      Boolean(socket.handshake.auth?.token),
-    );
+  // Verifies the handshake JWT and attaches userId to socket.data
+  const authenticateSocket = (socket, next) => {
     try {
       const payload = jwt.verify(socket.handshake.auth?.token, JWT_SECRET, {
         algorithms: ['HS256'],
       });
       socket.data.userId = payload.sub || payload.id;
-      next();
+      return next();
     } catch {
-      next(new Error('unauthorized'));
+      return next(new Error('unauthorized'));
     }
-  });
+  };
 
-  // user connects to socket
-  socketServer.on('connection', (socket) => {
-    console.log(
-      '[gateway] connected socket=',
-      socket.id,
-      'userId=',
-      socket.data.userId,
-    );
+  socketServer.use(authenticateSocket);
+
+  // Handles individual socket connections and registers per-socket event listeners
+  const handleConnection = (socket) => {
     const { userId } = socket.data;
 
-    // per-user room, so the gateway can remove a kicked user from room
+    // Join a private per-user channel for targeted kick/leave notifications
     socket.join(`user:${userId}`);
 
-    // for room join emits
-    socket.on('room:join', async ({ roomId } = {}, ack) => {
-      console.log(
-        '[gateway] room:join from userId=',
-        socket.data.userId,
-        'roomId=',
-        roomId,
-      );
+    // Validates room membership and joins the socket to the room presence channel
+    const handleRoomJoin = async ({ roomId } = {}, ack) => {
       const normalizedRoomId = roomId != null ? String(roomId) : '';
       if (!normalizedRoomId) {
         return ack?.({ ok: false, error: 'Missing roomId' });
       }
       try {
-        // for room joins
         const { status } = await callService(
           'rooms',
           `/rooms/${encodeURIComponent(normalizedRoomId)}`,
@@ -181,14 +173,14 @@ function attachSocket(httpServer) {
 
         await socket.join(`room:${normalizedRoomId}`);
         await broadcastRoomPresence(socketServer, normalizedRoomId);
-        ack?.({ ok: true });
+        return ack?.({ ok: true });
       } catch {
-        ack?.({ ok: false, error: 'Room service unavailable' });
+        return ack?.({ ok: false, error: 'Room service unavailable' });
       }
-    });
+    };
 
-    // for room leave emits
-    socket.on('room:leave', async ({ roomId } = {}, ack) => {
+    // Removes the socket from a room channel and rebroadcasts room presence
+    const handleRoomLeave = async ({ roomId } = {}, ack) => {
       const normalizedRoomId = roomId != null ? String(roomId) : '';
       if (!normalizedRoomId) {
         return ack?.({ ok: false, error: 'Missing roomId' });
@@ -196,24 +188,28 @@ function attachSocket(httpServer) {
       try {
         await socket.leave(`room:${normalizedRoomId}`);
         await broadcastRoomPresence(socketServer, normalizedRoomId);
-        ack?.({ ok: true });
+        return ack?.({ ok: true });
       } catch {
-        ack?.({ ok: false, error: 'Could not leave room' });
+        return ack?.({ ok: false, error: 'Could not leave room' });
       }
-    });
+    };
 
-    socket.on('disconnecting', async () => {
+    // Defers presence updates slightly during disconnect so socket.rooms reflects the departure
+    const handleDisconnecting = async () => {
       for (const roomName of socket.rooms) {
         if (roomName.startsWith('room:')) {
           const roomId = roomName.slice('room:'.length);
-          // Defer slightly so socket.rooms finishes removing this socket
-          setImmediate(() => broadcastRoomPresence(socketServer, roomId));
+          // Schedules presence broadcast after the disconnecting socket is removed
+          const deferPresenceBroadcast = () => {
+            broadcastRoomPresence(socketServer, roomId);
+          };
+          setImmediate(deferPresenceBroadcast);
         }
       }
-    });
+    };
 
-    // for chat emits
-    socket.on('chat:send', async (payload, ack) => {
+    // Validates and broadcasts outgoing chat messages sent over the socket
+    const handleChatSend = async (payload, ack) => {
       const parsed = sendSchema.safeParse(payload);
       if (!parsed.success) {
         return ack?.({ ok: false, error: 'Invalid message' });
@@ -225,41 +221,41 @@ function attachSocket(httpServer) {
         userId,
         parsed.data.body,
       );
-      ack?.(result);
-    });
-  });
+      return ack?.(result);
+    };
+
+    socket.on('room:join', handleRoomJoin);
+    socket.on('room:leave', handleRoomLeave);
+    socket.on('disconnecting', handleDisconnecting);
+    socket.on('chat:send', handleChatSend);
+  };
+
+  socketServer.on('connection', handleConnection);
 
   return socketServer;
 }
 
 // Helper function to compute online user IDs in a socket room and emit presence
-async function broadcastRoomPresence(io, roomId) {
+async function broadcastRoomPresence(socketIo, roomId) {
   if (!roomId) return;
   const normalizedRoomId = String(roomId);
-  const sockets = await io.in(`room:${normalizedRoomId}`).fetchSockets();
+  const sockets = await socketIo.in(`room:${normalizedRoomId}`).fetchSockets();
+
+  // Extracts a string user ID from a connected socket
+  const extractSocketUserId = (s) =>
+    s.data?.userId != null ? String(s.data.userId) : '';
+
   const onlineUsersIds = [
-    ...new Set(
-      sockets
-        .map((s) => (s.data?.userId != null ? String(s.data.userId) : ''))
-        .filter(Boolean),
-    ),
+    ...new Set(sockets.map(extractSocketUserId).filter(Boolean)),
   ];
-  console.log(
-    '[gateway] broadcastRoomPresence room=',
-    normalizedRoomId,
-    'sockets=',
-    sockets.length,
-    'onlineUserIds=',
-    onlineUsersIds,
-  );
-  io.to(`room:${normalizedRoomId}`).emit('room:presence', {
+  socketIo.to(`room:${normalizedRoomId}`).emit('room:presence', {
     roomId: normalizedRoomId,
     onlineUsersIds,
   });
 }
 
 // Shared broadcasting so socket handler and REST route can both behave the same (calls service on api-gateway)
-async function saveAndBroadcast(io, roomId, userId, body) {
+async function saveAndBroadcast(socketIo, roomId, userId, body) {
   try {
     const { status, data } = await callService(
       'rooms',
@@ -271,7 +267,7 @@ async function saveAndBroadcast(io, roomId, userId, body) {
     }
 
     const message = data?.data || data;
-    io.to(`room:${roomId}`).emit('chat:message', {
+    socketIo.to(`room:${roomId}`).emit('chat:message', {
       ...message,
       room_id: message.room_id || message.roomId || roomId,
     });
@@ -283,7 +279,7 @@ async function saveAndBroadcast(io, roomId, userId, body) {
 }
 
 // ---------- JWT ----------
-app.use('/api', (req, res, next) => {
+const verifyJwtMiddleware = (req, res, next) => {
   const reqPath = req.originalUrl.split('?')[0];
   if (PUBLIC_PATHS.has(reqPath)) return next();
 
@@ -296,11 +292,13 @@ app.use('/api', (req, res, next) => {
       algorithms: ['HS256'],
     });
     req.userId = payload.sub || payload.id;
-    next();
+    return next();
   } catch {
-    res.status(401).json({ error: 'Invalid or expired token' });
+    return res.status(401).json({ error: 'Invalid or expired token' });
   }
-});
+};
+
+app.use('/api', verifyJwtMiddleware);
 
 // ---------- Health ----------
 app.get('/api/health', async (req, res) => {
@@ -314,8 +312,12 @@ app.get('/api/health', async (req, res) => {
       results[name] = 'down';
     }
   }
-  const allUp = Object.values(results).every((s) => s === 'up');
-  res.status(allUp ? 200 : 503).json({ gateway: 'up', services: results });
+  // Checks whether every upstream microservice reported healthy status
+  const isServiceUp = (status) => status === 'up';
+  const allUp = Object.values(results).every(isServiceUp);
+  return res
+    .status(allUp ? 200 : 503)
+    .json({ gateway: 'up', services: results });
 });
 
 // ---------- User ----------
@@ -342,7 +344,6 @@ app.get('/api/users/me', async (req, res) => {
 });
 
 // ---------- Room ----------
-
 app.get('/api/rooms', async (req, res) => {
   await forward(res, 'rooms', '/rooms', { userId: req.userId });
 });
@@ -382,15 +383,18 @@ app.delete('/api/rooms/:id', async (req, res) => {
       io.in(`room:${id}`).socketsLeave(`room:${id}`);
       io.to(`room:${id}`).emit('room:deleted', { roomId: id });
 
-      await callService('ai', `/internal/rooms/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        userId: req.userId,
-      }).catch((err) => {
+      // Logs cleanup failures without failing the room deletion response
+      const logAiCleanupError = (err) => {
         console.error(
           '[gateway] Failed to clean up AI data for deleted room:',
           err,
         );
-      });
+      };
+
+      await callService('ai', `/internal/rooms/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        userId: req.userId,
+      }).catch(logAiCleanupError);
       return res.status(204).end();
     }
 
@@ -419,22 +423,22 @@ app.delete('/api/rooms/:id/members/me', async (req, res) => {
   try {
     const { status, data } = await callService(
       'rooms',
-      `/rooms/${encodeURIComponent(id)}/members/me}`,
+      `/rooms/${encodeURIComponent(id)}/members/me`,
       { method: 'DELETE', userId: req.userId },
     );
 
     if (status === 204) {
-      io.in(`user:${memberId}`).socketsLeave(`room:${id}`);
-      io.to(`user:${memberId}`).emit('room:member:left', {
+      io.in(`user:${req.userId}`).socketsLeave(`room:${id}`);
+      io.to(`user:${req.userId}`).emit('room:member:left', {
         roomId: id,
         userId: req.userId,
       });
       return res.status(204).end();
     }
 
-    res.status(status).json(data);
+    return res.status(status).json(data);
   } catch {
-    res
+    return res
       .status(502)
       .json({ error: 'The API Gateway could not reach the rooms service.' });
   }
@@ -459,7 +463,7 @@ app.delete('/api/rooms/:id/members/:memberId', async (req, res) => {
   } catch {
     return res
       .status(502)
-      .json({ error: 'The API Gateway could not reach the rooms service. ' });
+      .json({ error: 'The API Gateway could not reach the rooms service.' });
   }
 });
 
@@ -507,9 +511,9 @@ app.patch('/api/rooms/:id/messages/:messageId', async (req, res) => {
     if (status === 200) {
       io.to(`room:${id}`).emit('chat:message:updated', updated);
     }
-    res.status(status).json(updated);
+    return res.status(status).json(updated);
   } catch {
-    res
+    return res
       .status(502)
       .json({ error: 'The API Gateway could not reach the rooms service.' });
   }
@@ -531,9 +535,9 @@ app.delete('/api/rooms/:id/messages/:messageId', async (req, res) => {
       });
       return res.status(204).end();
     }
-    res.status(status).json(data);
+    return res.status(status).json(data);
   } catch {
-    res
+    return res
       .status(502)
       .json({ error: 'The API Gateway could not reach the rooms service.' });
   }
@@ -613,9 +617,13 @@ app.post('/api/rooms/:id/summary', async (req, res) => {
 
 // ---------- Other ----------
 app.use((err, req, res, next) => {
-  res
-    .status(err.status || 500)
-    .json({ error: 'Request body is not valid JSON.' });
+  const status = err.status || 500;
+  const message =
+    err.exposeMessage ||
+    (status === 400
+      ? 'Request body is not valid JSON.'
+      : 'Internal server error');
+  return res.status(status).json({ error: message });
 });
 
 server.listen(PORT, () => {

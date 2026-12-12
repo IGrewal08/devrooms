@@ -18,6 +18,7 @@ const sql = `
     );
 `;
 
+// Creates the users table if needed and inserts or updates default seed users
 async function seedUsers() {
   await ensureDatabase({
     user: process.env.DB_USER,
@@ -34,6 +35,8 @@ async function seedUsers() {
     password: process.env.USER_DB_PASSWORD || 'password',
     port: Number(process.env.USER_DB_PORT || process.env.DB_PORT || 5432),
   });
+
+  const ignoreCloseError = () => {};
 
   try {
     console.log('Seeding user_db...');
@@ -69,14 +72,15 @@ async function seedUsers() {
       userTwoId: res2.rows[0].id,
     });
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
+    await client.query('ROLLBACK').catch(ignoreCloseError);
     console.error('Error seeding user_db:', err);
     throw err;
   } finally {
-    await client.end().catch(() => {});
+    await client.end().catch(ignoreCloseError);
   }
 }
 
+// Queries and returns the UUIDs of the two seeded test accounts for downstream seed scripts
 export async function fetchSeedUsers() {
   const userDBClient = new Client({
     user: process.env.DB_USER,
@@ -86,6 +90,8 @@ export async function fetchSeedUsers() {
     port: Number(process.env.DB_PORT || 5432),
   });
 
+  const ignoreCloseError = () => {};
+
   try {
     await userDBClient.connect();
     const res = await userDBClient.query(
@@ -93,7 +99,9 @@ export async function fetchSeedUsers() {
       [['test_user_one', 'test_user_two']],
     );
 
+    // Finds test_user_one in query results
     const userOne = res.rows.find((row) => row.username === 'test_user_one');
+    // Finds test_user_two in query results
     const userTwo = res.rows.find((row) => row.username === 'test_user_two');
 
     if (!userOne?.id || !userTwo?.id) {
@@ -104,7 +112,7 @@ export async function fetchSeedUsers() {
 
     return { userOneId: userOne.id, userTwoId: userTwo.id };
   } finally {
-    await userDBClient.end().catch(() => {});
+    await userDBClient.end().catch(ignoreCloseError);
   }
 }
 

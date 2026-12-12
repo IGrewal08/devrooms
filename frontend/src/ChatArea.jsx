@@ -11,10 +11,12 @@ import MessageItem from './MessageItem';
 import ChatInputForm from './ChatInputForm';
 import { socket } from './socket';
 
+// Extracts a normalized room identifier from a room object
 function getRoomId(room) {
   return room?.id || room?.room_id || null;
 }
 
+// Extracts a normalized message identifier from a message object
 function getMessageId(msg) {
   return msg?.id || msg?.message_id || null;
 }
@@ -45,9 +47,7 @@ export default function ChatArea({
   const [savingRoom, setSavingRoom] = useState(false);
 
   const activeRoomId = getRoomId(currentRoom);
-    const chatLogRef = useRef(null);
-
-
+  const chatLogRef = useRef(null);
 
   // Map user UUIDs to usernames so messages render readable sender names
   const usernameById = useMemo(() => {
@@ -64,6 +64,7 @@ export default function ChatArea({
     return map;
   }, [currentUser, roomMembers]);
 
+  // Appends a deduplicated message to the active room stream, keeping the latest 50 items
   const appendMessage = useCallback(
     (msg) => {
       if (!msg || !activeRoomId) return;
@@ -92,7 +93,14 @@ export default function ChatArea({
     return () => onRegisterAppendMessage(null);
   }, [onRegisterAppendMessage, appendMessage]);
 
-  // Fetch messages via api-gateway whenever the selected room changes
+  // Registers appendMessage with the parent so external events like AI summaries can post into chat
+  useEffect(() => {
+    if (!onRegisterAppendMessage) return;
+    onRegisterAppendMessage(appendMessage);
+    return () => onRegisterAppendMessage(null);
+  }, [onRegisterAppendMessage, appendMessage]);
+
+  // Fetches recent messages for the active room when the selected room changes
   useEffect(() => {
     if (!activeRoomId) {
       setRoomMessagesState({ roomId: null, items: [] });
@@ -101,6 +109,7 @@ export default function ChatArea({
 
     let cancelled = false;
 
+    // Loads up to 50 recent messages for the current room while guarding against stale responses
     async function fetchMessages() {
       try {
         const roomMessages = await getRoomMessages(activeRoomId, { limit: 50 });
@@ -125,9 +134,10 @@ export default function ChatArea({
   useEffect(() => {
     if (!activeRoomId) return;
 
+    // Replaces an edited message in the active room's message list
     function onUpdatedMessage(msg) {
       const msgRoomId = msg.room_id || msg.roomId;
-      if (msgRoomId !== activeRoomId) return;
+      if (String(msgRoomId) !== String(activeRoomId)) return;
 
       const msgId = getMessageId(msg);
       setRoomMessagesState((prev) => {
@@ -141,10 +151,13 @@ export default function ChatArea({
       });
     }
 
+    // Removes a deleted message from the active room's message list
     function onDeletedMessage(payload) {
       const deletedRoomId = payload?.roomId || payload?.room_id;
       const deletedMessageId = payload?.messageId || payload?.message_id;
-      if (deletedRoomId !== activeRoomId || !deletedMessageId) return;
+      if (String(deletedRoomId) !== String(activeRoomId) || !deletedMessageId) {
+        return;
+      }
 
       setRoomMessagesState((prev) => {
         if (prev.roomId !== activeRoomId) return prev;
@@ -179,6 +192,7 @@ export default function ChatArea({
     onMessagesChange?.(messages);
   }, [messages, onMessagesChange]);
 
+  // Scrolls the chat log to the bottom when new messages arrive or the room changes
   useEffect(() => {
     const el = chatLogRef.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -193,13 +207,15 @@ export default function ChatArea({
     setSending(true);
     try {
       if (socket.connected) {
-        const res = await new Promise((resolve) => {
+        // Wraps the socket chat:send acknowledgement callback in a Promise
+        const emitSend = (resolve) => {
           socket.emit(
             'chat:send',
             { roomId: activeRoomId, body: trimmed },
-            (ackRes) => resolve(ackRes),
+            resolve,
           );
-        });
+        };
+        const res = await new Promise(emitSend);
 
         if (!res?.ok) {
           throw new Error(res?.error || 'Failed to send message via socket');
@@ -220,6 +236,7 @@ export default function ChatArea({
     }
   }
 
+  // Updates an existing message's body via the API and syncs local message state
   async function handleEditMessage(message, nextBody) {
     const msgId = getMessageId(message);
     const trimmed = nextBody?.trim();
@@ -244,6 +261,7 @@ export default function ChatArea({
     }
   }
 
+  // Deletes a message via the API and removes it from local message state
   async function handleDeleteMessage(message) {
     const msgId = getMessageId(message);
     if (!activeRoomId || !msgId) return;
@@ -263,6 +281,7 @@ export default function ChatArea({
     }
   }
 
+  // Toggles the inline room title/description editor prefilled with current room values
   function handleOpenRoomEditor() {
     if (!currentRoom) return;
     setTitleDraft(currentRoom.title || '');
@@ -270,8 +289,9 @@ export default function ChatArea({
     setEditingRoom((prev) => !prev);
   }
 
+  // Saves edited room title and description and notifies the parent component
   async function handleSaveRoomDetails(e) {
-      e.preventDefault();
+    e.preventDefault();
     const trimmedTitle = titleDraft.trim();
     if (!activeRoomId || !trimmedTitle || savingRoom) return;
 
@@ -297,12 +317,26 @@ export default function ChatArea({
     }
   }
 
+  // Updates the room title draft as the user edits it
+  const handleTitleDraftChange = (e) => {
+    setTitleDraft(e.target.value);
+  };
+
+  // Updates the room description draft as the user edits it
+  const handleDescDraftChange = (e) => {
+    setDescDraft(e.target.value);
+  };
+
+  // Cancels editing room details and hides the inline form
+  const handleCancelRoomEdit = () => {
+    setEditingRoom(false);
+  };
+
   return (
     <main
       id="container"
       className="dr-chat-column"
     >
-      {/* Figma top room bar with title, subtitle, and utility action icons */}
       <div
         id="roomHeader"
         className="dr-room-header"
@@ -340,7 +374,7 @@ export default function ChatArea({
             type="text"
             required
             value={titleDraft}
-            onChange={(e) => setTitleDraft(e.target.value)}
+            onChange={handleTitleDraftChange}
             placeholder="Room title"
             className="dr-input"
             disabled={savingRoom}
@@ -348,7 +382,7 @@ export default function ChatArea({
           <input
             type="text"
             value={descDraft}
-            onChange={(e) => setDescDraft(e.target.value)}
+            onChange={handleDescDraftChange}
             placeholder="Room description"
             className="dr-input"
             disabled={savingRoom}
@@ -363,7 +397,7 @@ export default function ChatArea({
           <button
             type="button"
             className="dr-btn-secondary"
-            onClick={() => setEditingRoom(false)}
+            onClick={handleCancelRoomEdit}
             disabled={savingRoom}
           >
             Cancel
@@ -371,13 +405,13 @@ export default function ChatArea({
         </form>
       )}
 
-      {/* Scrollable message stream + fixed bottom composer */}
       <div
         id="chatContentBox"
         className="dr-chat-content-box"
       >
         <div
           id="chatLogBox"
+          ref={chatLogRef}
           className="dr-chat-log-box"
         >
           <ul className="dr-message-list">
@@ -391,14 +425,21 @@ export default function ChatArea({
                   message.username ||
                   'User';
 
+                // Passes edit callback bound to this specific message item
+                const handleItemEdit = (nextBody) =>
+                  handleEditMessage(message, nextBody);
+
+                // Passes delete callback bound to this specific message item
+                const handleItemDelete = () => handleDeleteMessage(message);
+
                 return (
                   <MessageItem
                     key={getMessageId(message) || index}
                     message={message}
                     currentUser={currentUser}
                     senderName={senderName}
-                    onEdit={handleEditMessage}
-                    onDelete={handleDeleteMessage}
+                    onEdit={handleItemEdit}
+                    onDelete={handleItemDelete}
                   />
                 );
               })

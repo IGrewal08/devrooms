@@ -54,6 +54,7 @@ const sql = `
   CREATE INDEX IF NOT EXISTS process_logs_status_started_idx ON process_logs (status, started_at);
 `;
 
+// Creates ai_db tables and seeds sample room summaries and process logs
 async function seedAi() {
   await ensureDatabase({
     user: process.env.DB_USER,
@@ -63,7 +64,6 @@ async function seedAi() {
     port: Number(process.env.DB_PORT),
   });
 
-  // fetch two sample users from user
   const { userOneId, userTwoId } = await fetchSeedUsers();
   const { initialRoomId, frontendRoomId } = await fetchSeedRooms();
 
@@ -80,6 +80,9 @@ async function seedAi() {
     password: process.env.AI_DB_PASSWORD || process.env.DB_PASSWORD,
     port: Number(process.env.AI_DB_PORT || process.env.DB_PORT || 5432),
   });
+
+  // Swallows rollback or connection close errors during cleanup
+  const ignoreCloseError = () => {};
 
   try {
     console.log('Seeding ai_db...');
@@ -123,11 +126,11 @@ async function seedAi() {
     await client.query('COMMIT');
     console.log('Seeded ai_db successfully.');
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
+    await client.query('ROLLBACK').catch(ignoreCloseError);
     console.error('Error seeding ai_db:', err);
     throw err;
   } finally {
-    await client.end().catch(() => {});
+    await client.end().catch(ignoreCloseError);
   }
 }
 

@@ -24,8 +24,12 @@ import {
 } from './api';
 import { socket } from './socket';
 
+// Extracts a normalized room id regardless of whether the API uses id or room_id for room routing
 const getRoomId = (room) => room?.id || room?.room_id || null;
 
+/**
+ * Root application component managing auth state, active room state, routes, and socket lifestyle
+ */
 function App() {
   const navigate = useNavigate();
 
@@ -49,7 +53,9 @@ function App() {
   const { pathname } = useLocation();
   const isOnChatPage = pathname === '/';
 
+  // Logs socket connection and connection errors for debugging
   useEffect(() => {
+    // Logs when the socket connects and reports the active transport
     const onConnect = () => {
       console.log(
         '[client] connected id=',
@@ -58,6 +64,7 @@ function App() {
         socket.io.engine.transport.name,
       );
     };
+    // Logs socket connection or authentication errors
     const onConnectError = (err) => {
       console.error('[client] connect_error:', err.message, err.data);
     };
@@ -70,50 +77,61 @@ function App() {
     };
   }, []);
 
-  // Load initial rooms from backend API on mount
-  const loadWorkspace = useCallback(async (isCancelled = () => false) => {
-    if (!getToken()) {
-      setShowAuthModal(true);
-      return;
-    }
-
-    try {
-      const user = await getCurrentUser();
-      if (isCancelled()) return;
-      setCurrentUser(user);
-      setShowAuthModal(false);
-
-      const roomList = await getRooms();
-      if (isCancelled()) return;
-      const list = Array.isArray(roomList) ? roomList : roomList?.rooms || [];
-      setRooms(list);
-      if (list.length > 0) {
-        setCurrentRoom((prev) => prev || list[0] || null);
-      }
-    } catch (err) {
-      console.error('Failed to load workspace:', err);
-      if (!isCancelled() && err.status === 401) {
-        clearToken();
-        setCurrentUser(null);
+  // Fetches the authenticated user and room list from the API gateway
+  const loadWorkspace = useCallback(
+    async (isCancelled = () => false, resetRoom = false) => {
+      if (!getToken()) {
         setShowAuthModal(true);
+        return;
       }
-    }
-  }, []);
 
+      try {
+        const user = await getCurrentUser();
+        if (isCancelled()) return;
+        setCurrentUser(user);
+        setShowAuthModal(false);
+
+        const roomList = await getRooms();
+        if (isCancelled()) return;
+        const list = Array.isArray(roomList) ? roomList : roomList?.rooms || [];
+        setRooms(list);
+        if (list.length > 0) {
+          setCurrentRoom((prev) =>
+            resetRoom ? list[0] : prev || list[0] || null,
+          );
+        } else if (resetRoom) {
+          setCurrentRoom(null);
+        }
+      } catch (err) {
+        console.error('Failed to load workspace:', err);
+        if (!isCancelled() && err.status === 401) {
+          clearToken();
+          setCurrentUser(null);
+          setShowAuthModal(true);
+        }
+      }
+    },
+    [],
+  );
+
+  // Loads initial workspace data on mount and cleans up stale state if unmounted
   useEffect(() => {
     let cancelled = false;
-    loadWorkspace(() => cancelled);
+    // Checks whether this mount effect has been superseded or unmounted
+    const isCancelled = () => cancelled;
+    loadWorkspace(isCancelled);
     return () => {
       cancelled = true;
     };
   }, [loadWorkspace]);
 
-  // Create socket connection on application load while user is authenticated
+  // Connects the shared socket while signed in and listens for room removal or deletion events
   useEffect(() => {
     if (!currentUser) return;
 
     socket.connect();
 
+    // Removes kicked or deleted rooms from state and clears active room state if affected
     function handleRoomRemoved({ roomId }) {
       setRooms((prev) => prev.filter((r) => getRoomId(r) !== roomId));
       setCurrentRoom((prev) => {
@@ -133,10 +151,11 @@ function App() {
     };
   }, [currentUser]);
 
-  // Join/leave socket room channels cleanly when activeRoomId changes or reconnects
+  // Joins the active socket room on the chat route and leaves it on cleanup or route change
   useEffect(() => {
     if (!currentUser || !activeRoomId || !isOnChatPage) return;
 
+    // Emits room:join for the current room once connected
     const joinActiveRoom = () => {
       socket.emit('room:join', { roomId: activeRoomId }, (res) => {
         console.log('[client] room:join ack:', activeRoomId, res);
@@ -160,23 +179,27 @@ function App() {
     };
   }, [currentUser, activeRoomId, isOnChatPage]);
 
+  // Updates the active room and resets room-scoped members and summary state
   const handleChangeRoom = useCallback((room) => {
     setCurrentRoom(room);
     setRoomMembers([]);
     setLatestSummary(null);
   }, []);
 
+  // Selects a room and navigates back to the main workspace view
   function handleOpenRoomInWorkspace(room) {
     handleChangeRoom(room);
     navigate('/');
   }
 
+  // Prepends a newly created room to the list and selects it
   function handleRoomCreated(createdRoom) {
     if (!createdRoom) return;
     setRooms((prev) => [createdRoom, ...prev]);
     handleChangeRoom(createdRoom);
   }
 
+  // Merges updated room metadata into both the rooms list and active room state
   function handleRoomUpdated(updatedRoom) {
     const updatedId = getRoomId(updatedRoom);
     if (!updatedId) return;
@@ -191,15 +214,18 @@ function App() {
     );
   }
 
+  // Removes a deleted room and falls back to the first remaining room if needed
   function handleRoomDeleted(deleteRoomId) {
-    const remaining = rooms.filter((r) => getRoomId(r) !== deleteRoomId);
-    setRooms(remaining);
-
-    if (activeRoomId === deleteRoomId) {
-      handleChangeRoom(remaining[0] || null);
-    }
+    setRooms((prev) => {
+      const remaining = prev.filter((r) => getRoomId(r) !== deleteRoomId);
+      setCurrentRoom((curr) =>
+        getRoomId(curr) === deleteRoomId ? remaining[0] || null : curr,
+      );
+      return remaining;
+    });
   }
 
+  // Submits login or registration credentials and reloads workspace data on success
   async function handleAuthSubmit(e) {
     e.preventDefault();
     setAuthError('');
@@ -214,7 +240,7 @@ function App() {
       }
       setUsername('');
       setPassword('');
-      await loadWorkspace();
+      await loadWorkspace(() => false, true);
     } catch (err) {
       setAuthError(err.message || 'Authentication failed.');
     } finally {
@@ -222,6 +248,7 @@ function App() {
     }
   }
 
+  // Clears session tokens and resets user/room state back to the auth modal
   function handleLogout() {
     logout();
     setCurrentUser(null);
@@ -230,21 +257,53 @@ function App() {
     setShowAuthModal(true);
   }
 
+  // Stores the message-appending callback exposed by ChatArea
   const handleRegisterAppendMessage = useCallback((fn) => {
     appendChatMessageRef.current = fn;
   }, []);
 
+  // Forwards newly posted AI summary messages into ChatArea
   const handleSummaryPosted = useCallback((postedMessage) => {
     if (postedMessage && appendChatMessageRef.current) {
       appendChatMessageRef.current(postedMessage);
     }
   }, []);
 
+  // Opens the authentication/settings modal
+  const handleOpenSettings = useCallback(() => {
+    setShowAuthModal(true);
+  }, []);
+
+  // Computes the active class string for navigation links
+  const getNavLinkClass = ({ isActive }) =>
+    `dr-nav-link ${isActive ? 'is-active' : ''}`;
+
+  // Updates username input state as the user types
+  const handleUsernameChange = (e) => {
+    setUsername(e.target.value);
+  };
+
+  // Updates password input state as the user types
+  const handlePasswordChange = (e) => {
+    setPassword(e.target.value);
+  };
+
+  // Closes the authentication/settings modal
+  const handleCloseAuthModal = () => {
+    setShowAuthModal(false);
+  };
+
+  // Toggles between login and registration modes and clears auth errors
+  const handleToggleAuthMode = () => {
+    setAuthError('');
+    setAuthMode((prev) => (prev === 'login' ? 'register' : 'login'));
+  };
+
   return (
     <Layout
       currentUser={currentUser}
       currentRoom={currentRoom}
-      onOpenSettings={() => setShowAuthModal(true)}
+      onOpenSettings={handleOpenSettings}
     >
       <Routes>
         <Route
@@ -259,7 +318,7 @@ function App() {
                 onRoomCreated={handleRoomCreated}
                 onRoomDeleted={handleRoomDeleted}
                 onRoomJoined={loadWorkspace}
-                onOpenSettings={() => setShowAuthModal(true)}
+                onOpenSettings={handleOpenSettings}
               />
               <ChatArea
                 currentRoom={currentRoom}
@@ -293,7 +352,7 @@ function App() {
               onRoomUpdated={handleRoomUpdated}
               onRoomDeleted={handleRoomDeleted}
               onRoomJoined={loadWorkspace}
-              onOpenAuth={() => setShowAuthModal(true)}
+              onOpenAuth={handleOpenSettings}
             />
           }
         />
@@ -308,7 +367,7 @@ function App() {
               latestSummary={latestSummary}
               onSummaryGenerated={setLatestSummary}
               onOpenRoom={handleOpenRoomInWorkspace}
-              onOpenAuth={() => setShowAuthModal(true)}
+              onOpenAuth={handleOpenSettings}
             />
           }
         />
@@ -370,7 +429,7 @@ function App() {
                 <button
                   type="button"
                   className="dr-invite-btn"
-                  onClick={() => setShowAuthModal(false)}
+                  onClick={handleCloseAuthModal}
                 >
                   Close
                 </button>
@@ -391,7 +450,7 @@ function App() {
                   placeholder={
                     authMode === 'login' ? 'Username or email' : 'Username'
                   }
-                  onChange={(e) => setUsername(e.target.value)}
+                  onChange={handleUsernameChange}
                   className="dr-search-box dr-search-input"
                 />
 
@@ -400,7 +459,7 @@ function App() {
                   required
                   placeholder="Password"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={handlePasswordChange}
                   className="dr-search-box dr-search-input"
                 />
 
@@ -429,10 +488,7 @@ function App() {
                   type="button"
                   className="dr-invite-btn"
                   style={{ marginTop: 0 }}
-                  onClick={() => {
-                    setAuthError('');
-                    setAuthMode(authMode === 'login' ? 'register' : 'login');
-                  }}
+                  onClick={handleToggleAuthMode}
                 >
                   {authMode === 'login'
                     ? 'Need an account? Register'

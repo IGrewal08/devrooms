@@ -68,6 +68,7 @@ const sql = `
   CREATE INDEX IF NOT EXISTS invites_expires_at_idx ON invites (expires_at);
 `;
 
+// Creates room_db tables and seeds initial rooms, memberships, messages, and invite codes
 async function seedRooms() {
   await ensureDatabase({
     user: process.env.DB_USER,
@@ -77,7 +78,6 @@ async function seedRooms() {
     port: Number(process.env.DB_PORT),
   });
 
-  // fetch two sample users from user
   const { userOneId, userTwoId } = await fetchSeedUsers();
 
   if (!userOneId || !userTwoId) {
@@ -99,6 +99,9 @@ async function seedRooms() {
     password: process.env.ROOM_DB_PASSWORD || process.env.DB_PASSWORD,
     port: Number(process.env.ROOM_DB_PORT || process.env.DB_PORT || 5432),
   });
+
+  // Swallows rollback or connection close errors during cleanup
+  const ignoreCloseError = () => {};
 
   try {
     console.log('Seeding room_db...');
@@ -189,9 +192,9 @@ async function seedRooms() {
     );
 
     await client.query(
-      `
-      INSERT INTO invites (room_id, code, created_by, expires_at)
-      VALUES ($1, $2, $3, CURRENT_TIMESTAMP + INTERVAL '7 days') ON CONFLICT (code) DO NOTHING;`,
+      `INSERT INTO invites (room_id, code, created_by, expires_at)
+       VALUES ($1, $2, $3, CURRENT_TIMESTAMP + INTERVAL '7 days')
+       ON CONFLICT (code) DO NOTHING;`,
       [initialRoomId, 'INIT-ROOM-INVITE', userOneId],
     );
 
@@ -203,14 +206,15 @@ async function seedRooms() {
       msgTwoId: msg2.rows[0].id,
     });
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
+    await client.query('ROLLBACK').catch(ignoreCloseError);
     console.error('Error seeding room_db:', err);
     throw err;
   } finally {
-    await client.end().catch(() => {});
+    await client.end().catch(ignoreCloseError);
   }
 }
 
+// Queries and returns the UUIDs of the two seeded rooms for downstream seed scripts
 export async function fetchSeedRooms() {
   const roomDBClient = new Client({
     user: process.env.DB_USER,
@@ -220,6 +224,9 @@ export async function fetchSeedRooms() {
     port: Number(process.env.DB_PORT || 5432),
   });
 
+  // Swallows connection close errors after querying seed rooms
+  const ignoreCloseError = () => {};
+
   try {
     await roomDBClient.connect();
     const res = await roomDBClient.query(
@@ -227,7 +234,9 @@ export async function fetchSeedRooms() {
       [['Initial Room', 'Frontend']],
     );
 
+    // Finds the Initial Room record in query results
     const initialRoom = res.rows.find((row) => row.title === 'Initial Room');
+    // Finds the Frontend room record in query results
     const frontendRoom = res.rows.find((row) => row.title === 'Frontend');
 
     if (!initialRoom?.id || !frontendRoom?.id) {
@@ -238,7 +247,7 @@ export async function fetchSeedRooms() {
 
     return { initialRoomId: initialRoom.id, frontendRoomId: frontendRoom.id };
   } finally {
-    await roomDBClient.end().catch(() => {});
+    await roomDBClient.end().catch(ignoreCloseError);
   }
 }
 

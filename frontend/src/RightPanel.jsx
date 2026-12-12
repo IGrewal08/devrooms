@@ -16,10 +16,19 @@ const DEFAULT_SUMMARY_TEXT =
 const NO_ROOM_SUMMARY_TEXT =
   'Select a room to view or generate a room summary.';
 
+// Stores latest online user ID arrays per room across component mounts and route changes
+const latestOnlineByRoom = {};
+
+// Extracts a normalized room identifier from a room object
 const getRoomId = (room) => room?.id || room?.room_id || null;
+
+// Extracts a normalized user identifier from a user or member object
 const getUserId = (user) => user?.user_id || user?.id || user?.sub || null;
+
+// Extracts a normalized message identifier from a message object
 const getMessageId = (msg) => msg?.id || msg?.message_id || null;
 
+// Extracts plain summary text from a string or summary payload object
 function extractSummaryText(value) {
   if (typeof value === 'string') return value;
   if (value && typeof value === 'object') {
@@ -30,6 +39,7 @@ function extractSummaryText(value) {
   return '';
 }
 
+// Normalizes raw tool descriptors into a clean list of non-empty tool names
 function normalizeToolsUsed(rawTools) {
   if (!Array.isArray(rawTools)) return [];
   return rawTools
@@ -42,6 +52,7 @@ function normalizeToolsUsed(rawTools) {
     .filter(Boolean);
 }
 
+// Normalizes various API response shapes into an array of room members
 function normalizeMembers(raw) {
   if (Array.isArray(raw)) return raw;
   if (Array.isArray(raw?.members)) return raw.members;
@@ -66,11 +77,11 @@ export default function RightPanel({
   const [summaryByRoom, setSummaryByRoom] = useState({});
   const [isSummarizing, setIsSummarizing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const latestOnlineByRoomRef = {};
 
   const activeRoomId = getRoomId(currentRoom);
   const hasActiveRoom = Boolean(activeRoomId);
   const currentUserId = getUserId(currentUser);
+  const currentUsername = currentUser?.username || null;
 
   // Clear room search input when switching rooms
   useEffect(() => {
@@ -86,80 +97,99 @@ export default function RightPanel({
 
     let cancelled = false;
 
-    getRoomMembers(activeRoomId)
-      .then((res) => {
-        console.log('[RightPanel] getRoomMembers raw response:', res);
-        if (cancelled) return;
+    // Maps raw member records and applies any cached online status for the room
+    const handleMembersResponse = (res) => {
+      console.log('[RightPanel] getRoomMembers raw response:', res);
+      if (cancelled) return;
 
-        const roomKey = String(activeRoomId).trim();
-        const knownOnlineSet = new Set(latestOnlineByRoomRef[roomKey] || []);
+      const roomKey = String(activeRoomId).trim();
+      const knownOnlineSet = new Set(latestOnlineByRoom[roomKey] || []);
 
-        const mapped = normalizeMembers(res).map((m) => {
-          const id = String(getUserId(m) || '').trim();
-          const isSelf =
-            Boolean(currentUserId) && id === String(currentUserId).trim();
-          const isOnline = isSelf || (Boolean(id) && knownOnlineSet.has(id));
+      const mapped = normalizeMembers(res).map((m) => {
+        const id = String(getUserId(m) || '').trim();
+        const isSelf =
+          Boolean(currentUserId) && id === String(currentUserId).trim();
+        const isOnline = isSelf || (Boolean(id) && knownOnlineSet.has(id));
 
-          return {
-            id,
-            user_id: id,
-            username:
-              m.username ||
-              m.name ||
-              (isSelf ? currentUser?.username : null) ||
-              'User',
-            subtitle: m.role || 'Room member',
-            online: isOnline,
-          };
+        return {
+          id,
+          user_id: id,
+          username:
+            m.username || m.name || (isSelf ? currentUsername : null) || 'User',
+          subtitle: m.role || 'Room member',
+          online: isOnline,
+        };
+      });
+
+      if (
+        currentUserId &&
+        !mapped.some((m) => String(m.id) === String(currentUserId))
+      ) {
+        mapped.unshift({
+          id: currentUserId,
+          user_id: currentUserId,
+          username: currentUsername || 'You',
+          subtitle: currentUser?.role || 'Room member',
+          online: true,
         });
+      }
 
-        if (
-          currentUserId &&
-          !mapped.some((m) => String(m.id) === String(currentUserId))
-        ) {
-          mapped.unshift({
-            id: currentUserId,
-            user_id: currentUserId,
-            username: currentUser?.username || 'You',
-            subtitle: currentUser?.role || 'Room member',
-            online: true,
-          });
-        }
+      setMembersState({ roomId: activeRoomId, list: mapped });
+      onMembersLoaded?.(mapped);
+    };
 
-        setMembersState({ roomId: activeRoomId, list: mapped });
-        onMembersLoaded?.(mapped);
-      })
-      .catch((err) => console.error('Failed to fetch room members:', err));
+    // Logs errors if fetching room members fails
+    const handleMembersError = (err) => {
+      console.error('Failed to fetch room members:', err);
+    };
+
+    getRoomMembers(activeRoomId)
+      .then(handleMembersResponse)
+      .catch(handleMembersError);
 
     return () => {
       cancelled = true;
     };
-  }, [activeRoomId, currentUser, currentUserId, onMembersLoaded]);
+  }, [
+    activeRoomId,
+    currentUserId,
+    currentUsername,
+    currentUser?.role,
+    onMembersLoaded,
+  ]);
 
-  // Load persistent summary for the active room
+  // Loads the persisted AI summary for the active room when switching rooms
   useEffect(() => {
     if (!activeRoomId) return;
     let cancelled = false;
 
-    getRoomSummary(activeRoomId)
-      .then((saved) => {
-        const summaryText = extractSummaryText(saved?.summary ?? saved);
-        if (cancelled || !summaryText) return;
+    // Stores a fetched summary record in state for the active room
+    const handleSummaryResponse = (saved) => {
+      const summaryText = extractSummaryText(saved?.summary ?? saved);
+      if (cancelled || !summaryText) return;
 
-        setSummaryByRoom((prev) => ({
-          ...prev,
-          [activeRoomId]: {
-            roomId: activeRoomId,
-            summary: summaryText,
-            definitions: Array.isArray(saved?.definitions)
-              ? saved.definitions
-              : [],
-            aiGenerated: saved?.aiGenerated !== false,
-            toolsUsed: normalizeToolsUsed(saved?.toolsUsed),
-          },
-        }));
-      })
-      .catch((err) => console.error('Failed to load room summary:', err));
+      setSummaryByRoom((prev) => ({
+        ...prev,
+        [activeRoomId]: {
+          roomId: activeRoomId,
+          summary: summaryText,
+          definitions: Array.isArray(saved?.definitions)
+            ? saved.definitions
+            : [],
+          aiGenerated: saved?.aiGenerated !== false,
+          toolsUsed: normalizeToolsUsed(saved?.toolsUsed),
+        },
+      }));
+    };
+
+    // Logs errors if loading the saved room summary fails
+    const handleSummaryError = (err) => {
+      console.error('Failed to load room summary:', err);
+    };
+
+    getRoomSummary(activeRoomId)
+      .then(handleSummaryResponse)
+      .catch(handleSummaryError);
 
     return () => {
       cancelled = true;
@@ -171,6 +201,7 @@ export default function RightPanel({
     if (!activeRoomId) return;
     const currentRoomKey = String(activeRoomId).trim();
 
+    // Normalizes incoming presence IDs, caches them per room, and updates member online flags
     function onPresenceUpdate(payload) {
       const targetRoomId = String(
         payload?.roomId || payload?.room_id || '',
@@ -185,7 +216,6 @@ export default function RightPanel({
         payload?.onlineUsers ??
         payload?.users;
 
-      // Ignore events that don't include a presence in list at all
       if (!Array.isArray(rawOnline)) return;
 
       const onlineList = [
@@ -200,10 +230,11 @@ export default function RightPanel({
         ),
       ];
 
-      latestOnlineByRoomRef[targetRoomId] = onlineList;
+      latestOnlineByRoom[targetRoomId] = onlineList;
       const onlineSet = new Set(onlineList);
 
-      setMembersState((prev) => {
+      // Updates each member's online flag for the active room
+      const updateMemberList = (prev) => {
         if (String(prev.roomId || '').trim() !== targetRoomId) return prev;
         return {
           roomId: prev.roomId,
@@ -217,7 +248,9 @@ export default function RightPanel({
             };
           }),
         };
-      });
+      };
+
+      setMembersState(updateMemberList);
     }
 
     socket.on('room:presence', onPresenceUpdate);
@@ -231,6 +264,7 @@ export default function RightPanel({
 
   const query = searchQuery.trim().toLowerCase();
 
+  // Filters room members by matching username or display name against the search query
   const filteredUsers = useMemo(() => {
     if (!query) return activeUsers;
     return activeUsers.filter((user) => {
@@ -240,11 +274,12 @@ export default function RightPanel({
     });
   }, [activeUsers, query]);
 
+  // Builds a user ID to username lookup map from the current user and room members
   const usernameById = useMemo(() => {
     const map = {};
     const myId = getUserId(currentUser);
-    if (myId && currentUser?.username) {
-      map[String(myId)] = currentUser.username;
+    if (myId && currentUsername) {
+      map[String(myId)] = currentUsername;
     }
     for (const member of activeUsers) {
       const id = getUserId(member);
@@ -254,7 +289,7 @@ export default function RightPanel({
       }
     }
     return map;
-  }, [currentUser, activeUsers]);
+  }, [currentUser, currentUsername, activeUsers]);
 
   // Search within the 50 messages currently loaded in chat
   const matchingMessages = useMemo(() => {
@@ -341,6 +376,7 @@ export default function RightPanel({
     }
   }
 
+  // Creates a room invite code via the API and displays it to the user
   async function handleInvite() {
     if (!hasActiveRoom) {
       window.alert('Select or join a room before creating an invite code.');
@@ -358,6 +394,11 @@ export default function RightPanel({
     }
   }
 
+  // Updates the room context search query as the user types
+  const handleSearchChange = (e) => {
+    setSearchQuery(e.target.value);
+  };
+
   return (
     <aside
       id="panel"
@@ -371,7 +412,7 @@ export default function RightPanel({
         <input
           type="text"
           value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
+          onChange={handleSearchChange}
           placeholder="Search room context"
           className="dr-search-input"
           disabled={!hasActiveRoom}
