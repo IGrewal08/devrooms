@@ -112,3 +112,6 @@ dist
 # Visual Studio / VS Code local state
 .vs/
 .vscode/
+
+# Remove large files from submission
+docs/

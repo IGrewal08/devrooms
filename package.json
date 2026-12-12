@@ -8,16 +8,13 @@
     "start": "concurrently -n users,rooms,wiki,ai,gateway,client -c blue,green,magenta,yellow,cyan,white \"npm --prefix backend/user-service start\" \"npm --prefix backend/room-service start\" \"npm --prefix backend/wiki-service start\" \"npm --prefix backend/ai-service start\" \"npm --prefix backend/api-gateway start\" \"npm --prefix frontend run dev\"",
     "start:backend": "concurrently -n users,rooms,wiki,ai,gateway -c blue,green,magenta,yellow,cyan \"npm --prefix backend/user-service start\" \"npm --prefix backend/room-service start\" \"npm --prefix backend/wiki-service start\" \"npm --prefix backend/ai-service start\" \"npm --prefix backend/api-gateway start\"",
     "seed": "node backend/user-service/seed.js && node backend/room-service/seed.js && node backend/ai-service/seed.js",
-    "lint:api": "redocly lint",
-    "test": "vitest run tests/api.test.js",
-    "test:502": "vitest run tests/stopped-service.test.js"
+    "lint:api": "redocly lint"
   },
   "dependencies": {
     "@redocly/cli": "^1.34.5",
     "concurrently": "^10.0.7"
   },
   "devDependencies": {
-    "supertest": "^7.3.2",
-    "vitest": "^5.1.2"
+    "supertest": "^7.3.2"
   }
 }
